@@ -632,6 +632,29 @@ function clampRanger() {
   ranger.y = Math.max(minY, Math.min(maxY, ranger.y));
 }
 
+// Sprite collision detection helpers
+function checkCircleCollision(a, b, padding = 0) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const minDist = a.radius + b.radius + padding;
+  return dx * dx + dy * dy < minDist * minDist;
+}
+
+function checkSegmentCircleCollision(x1, y1, x2, y2, cx, cy, r) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    return (cx - x1) * (cx - x1) + (cy - y1) * (cy - y1) <= r * r;
+  }
+  const t = Math.max(0, Math.min(1, ((cx - x1) * dx + (cy - y1) * dy) / lenSq));
+  const nearX = x1 + t * dx;
+  const nearY = y1 + t * dy;
+  const nx = cx - nearX;
+  const ny = cy - nearY;
+  return nx * nx + ny * ny <= r * r;
+}
+
 // Input listeners
 window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
@@ -776,17 +799,18 @@ function update(dt) {
     }
   }
 
-  // Update arrows in flight & check hits against enemies
+  // Update arrows in flight & check swept sprite collision against enemies
   for (let i = ammo.arrows.length - 1; i >= 0; i--) {
     const arrow = ammo.arrows[i];
+    const prevX = arrow.x;
+    const prevY = arrow.y;
     arrow.x += arrow.vx * dt;
     arrow.y += arrow.vy * dt;
 
     let hit = false;
     for (let j = waves.enemies.length - 1; j >= 0; j--) {
       const e = waves.enemies[j];
-      const dist = Math.hypot(arrow.x - e.x, arrow.y - e.y);
-      if (dist < e.radius + 5) {
+      if (checkSegmentCircleCollision(prevX, prevY, arrow.x, arrow.y, e.x, e.y, e.radius + 4)) {
         hit = true;
         e.hp -= 1;
         e.hitFlash = 0.14;
@@ -949,7 +973,7 @@ function update(dt) {
 
     if (e.hitFlash > 0) e.hitFlash -= dt;
 
-    if (dist < ranger.radius + e.radius - 2 && state.invulnTimer <= 0) {
+    if (checkCircleCollision(ranger, e, -2) && state.invulnTimer <= 0) {
       ranger.hp -= 1;
       state.combo = 0;
       state.invulnTimer = 1.2;
@@ -968,6 +992,26 @@ function update(dt) {
       });
       if (ranger.hp <= 0) {
         state.gameOver = true;
+      }
+    }
+  }
+
+  // Solid enemy-vs-enemy sprite collision resolution so sprites never overlap
+  for (let i = 0; i < waves.enemies.length; i++) {
+    for (let j = i + 1; j < waves.enemies.length; j++) {
+      const a = waves.enemies[i];
+      const b = waves.enemies[j];
+      if (checkCircleCollision(a, b)) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.001;
+        const overlap = (a.radius + b.radius - d) * 0.5;
+        const nx = dx / d;
+        const ny = dy / d;
+        a.x -= nx * overlap;
+        a.y -= ny * overlap;
+        b.x += nx * overlap;
+        b.y += ny * overlap;
       }
     }
   }
@@ -993,7 +1037,7 @@ function update(dt) {
     const p = ammo.pickups[i];
     p.pulse += dt * 3;
     const dist = Math.hypot(ranger.x - p.x, ranger.y - p.y);
-    if (dist < ranger.radius + p.radius && ammo.reserve < ammo.maxReserve) {
+    if (checkCircleCollision(ranger, p) && ammo.reserve < ammo.maxReserve) {
       ammo.reserve = Math.min(ammo.maxReserve, ammo.reserve + p.amount);
       ammo.pickups.splice(i, 1);
     }
