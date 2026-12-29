@@ -554,7 +554,9 @@ function beginWaveChallenge() {
   state.started = true;
   waves.enemies = [];
   waves.effects = [];
+  waves.particles = [];
   waves.popups = [];
+  state.keys.clear();
   startWave(1);
 }
 
@@ -670,7 +672,9 @@ function resetGame() {
 
   waves.enemies = [];
   waves.effects = [];
+  waves.particles = [];
   waves.popups = [];
+  state.keys.clear();
 
   spawnInitialPickups();
   startWave(1);
