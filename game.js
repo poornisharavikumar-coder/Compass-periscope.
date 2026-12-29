@@ -1,21 +1,423 @@
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 
+// Offscreen cache for the static cartographer sea chart
+const chartCanvas = document.createElement('canvas');
+const chartCtx = chartCanvas.getContext('2d');
+
+const BORDER_MARGIN = 28;
+
 // Game state
 const state = {
+  width: 0,
+  height: 0,
+  dpr: 1,
   lastTime: 0,
   keys: new Set(),
 };
 
-// Player entity
+// Player entity (small brass/ink vessel marker)
 const player = {
-  x: canvas.width / 2 - 20,
-  y: canvas.height / 2 - 20,
-  width: 40,
-  height: 40,
-  speed: 260, // pixels per second
-  color: '#4f9cff',
+  x: 0,
+  y: 0,
+  radius: 10,
+  angle: -Math.PI / 2,
+  speed: 220,
 };
+
+// Deterministic pseudo-random helper so the chart stays consistent on resize
+function mulberry32(seed) {
+  return function () {
+    let t = (seed += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function drawParchmentBackground(c, w, h, rand) {
+  // Base aged sea-chart vellum gradient
+  const grad = c.createRadialGradient(
+    w * 0.48,
+    h * 0.48,
+    Math.min(w, h) * 0.1,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.72
+  );
+  grad.addColorStop(0, '#efe3c6');
+  grad.addColorStop(0.55, '#e2cfab');
+  grad.addColorStop(0.88, '#cbb082');
+  grad.addColorStop(1, '#a9895a');
+  c.fillStyle = grad;
+  c.fillRect(0, 0, w, h);
+
+  // Subtle sea-wash tint inside the border
+  c.save();
+  c.fillStyle = 'rgba(130, 152, 148, 0.18)';
+  c.fillRect(
+    BORDER_MARGIN,
+    BORDER_MARGIN,
+    w - BORDER_MARGIN * 2,
+    h - BORDER_MARGIN * 2
+  );
+  c.restore();
+
+  // Subtle parchment speckles & age stains
+  for (let i = 0; i < 6; i++) {
+    const sx = rand() * w;
+    const sy = rand() * h;
+    const sr = 60 + rand() * 140;
+    const stain = c.createRadialGradient(sx, sy, 0, sx, sy, sr);
+    stain.addColorStop(0, 'rgba(148, 112, 68, 0.09)');
+    stain.addColorStop(1, 'rgba(148, 112, 68, 0)');
+    c.fillStyle = stain;
+    c.beginPath();
+    c.arc(sx, sy, sr, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  for (let i = 0; i < 900; i++) {
+    const px = rand() * w;
+    const py = rand() * h;
+    const alpha = 0.04 + rand() * 0.08;
+    c.fillStyle = rand() > 0.5 ? `rgba(92, 66, 38, ${alpha})` : `rgba(255, 248, 228, ${alpha})`;
+    c.fillRect(px, py, 1 + rand() * 1.5, 1 + rand() * 1.5);
+  }
+}
+
+function drawRhumbLines(c, w, h) {
+  c.save();
+  c.beginPath();
+  c.rect(BORDER_MARGIN, BORDER_MARGIN, w - BORDER_MARGIN * 2, h - BORDER_MARGIN * 2);
+  c.clip();
+
+  const origins = [
+    { x: w * 0.5, y: h * 0.5, rays: 32, alpha: 0.22 },
+    { x: w * 0.16, y: h * 0.24, rays: 16, alpha: 0.11 },
+    { x: w * 0.84, y: h * 0.76, rays: 16, alpha: 0.11 },
+  ];
+
+  const diag = Math.hypot(w, h);
+
+  origins.forEach((origin) => {
+    c.strokeStyle = `rgba(68, 49, 30, ${origin.alpha})`;
+    c.lineWidth = 0.8;
+    for (let i = 0; i < origin.rays; i++) {
+      const a = (i / origin.rays) * Math.PI * 2;
+      c.beginPath();
+      c.moveTo(origin.x, origin.y);
+      c.lineTo(origin.x + Math.cos(a) * diag, origin.y + Math.sin(a) * diag);
+      c.stroke();
+    }
+  });
+
+  // Subtle latitude / longitude grid
+  c.strokeStyle = 'rgba(68, 49, 30, 0.13)';
+  c.lineWidth = 1;
+  const cols = 8;
+  const rows = 5;
+  const innerW = w - BORDER_MARGIN * 2;
+  const innerH = h - BORDER_MARGIN * 2;
+
+  for (let i = 1; i < cols; i++) {
+    const x = BORDER_MARGIN + (innerW / cols) * i;
+    c.beginPath();
+    c.moveTo(x, BORDER_MARGIN);
+    c.lineTo(x, h - BORDER_MARGIN);
+    c.stroke();
+  }
+  for (let j = 1; j < rows; j++) {
+    const y = BORDER_MARGIN + (innerH / rows) * j;
+    c.beginPath();
+    c.moveTo(BORDER_MARGIN, y);
+    c.lineTo(w - BORDER_MARGIN, y);
+    c.stroke();
+  }
+
+  c.restore();
+}
+
+function drawIsland(c, cx, cy, rx, ry, points, rand, label) {
+  const pts = [];
+  for (let i = 0; i < points; i++) {
+    const a = (i / points) * Math.PI * 2;
+    const wobble = 0.72 + rand() * 0.45;
+    pts.push({
+      x: cx + Math.cos(a) * rx * wobble,
+      y: cy + Math.sin(a) * ry * wobble,
+    });
+  }
+
+  const traceSmooth = (scale = 1) => {
+    c.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const curr = pts[i];
+      const next = pts[(i + 1) % pts.length];
+      const mx = cx + ((curr.x + next.x) * 0.5 - cx) * scale;
+      const my = cy + ((curr.y + next.y) * 0.5 - cy) * scale;
+      const px = cx + (curr.x - cx) * scale;
+      const py = cy + (curr.y - cy) * scale;
+      if (i === 0) {
+        const prev = pts[pts.length - 1];
+        c.moveTo(
+          cx + ((prev.x + curr.x) * 0.5 - cx) * scale,
+          cy + ((prev.y + curr.y) * 0.5 - cy) * scale
+        );
+      }
+      c.quadraticCurveTo(px, py, mx, my);
+    }
+    c.closePath();
+  };
+
+  // Water depth ripple rings
+  c.save();
+  c.strokeStyle = 'rgba(58, 72, 68, 0.22)';
+  c.lineWidth = 1;
+  c.setLineDash([4, 4]);
+  traceSmooth(1.24);
+  c.stroke();
+  c.setLineDash([]);
+
+  c.strokeStyle = 'rgba(58, 72, 68, 0.34)';
+  traceSmooth(1.1);
+  c.stroke();
+
+  // Landmass fill
+  traceSmooth(1);
+  c.fillStyle = '#dfd0b0';
+  c.fill();
+  c.lineWidth = 1.6;
+  c.strokeStyle = '#4a3520';
+  c.stroke();
+
+  // Subtle interior contour
+  traceSmooth(0.68);
+  c.lineWidth = 0.8;
+  c.strokeStyle = 'rgba(74, 53, 32, 0.38)';
+  c.stroke();
+
+  // Optional label
+  if (label) {
+    c.font = 'italic 13px Georgia, serif';
+    c.fillStyle = 'rgba(64, 44, 24, 0.8)';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(label, cx, cy);
+  }
+  c.restore();
+}
+
+function drawCompassRose(c, cx, cy, radius) {
+  c.save();
+  c.translate(cx, cy);
+
+  // Outer rings
+  c.strokeStyle = 'rgba(58, 40, 22, 0.72)';
+  c.lineWidth = 1.5;
+  c.beginPath();
+  c.arc(0, 0, radius, 0, Math.PI * 2);
+  c.stroke();
+
+  c.lineWidth = 0.9;
+  c.beginPath();
+  c.arc(0, 0, radius * 0.88, 0, Math.PI * 2);
+  c.stroke();
+
+  // Degree tick marks
+  for (let i = 0; i < 32; i++) {
+    const a = (i / 32) * Math.PI * 2;
+    const inner = i % 4 === 0 ? radius * 0.8 : radius * 0.88;
+    c.beginPath();
+    c.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    c.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
+    c.stroke();
+  }
+
+  // Secondary 4-point star
+  const drawPoint = (angle, length, width, filled) => {
+    c.save();
+    c.rotate(angle);
+    // Dark half
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(length, 0);
+    c.lineTo(0, width);
+    c.closePath();
+    c.fillStyle = filled ? '#3f2d1b' : '#efe3c6';
+    c.fill();
+    c.strokeStyle = '#3f2d1b';
+    c.lineWidth = 0.8;
+    c.stroke();
+
+    // Light half
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(length, 0);
+    c.lineTo(0, -width);
+    c.closePath();
+    c.fillStyle = filled ? '#d9c297' : '#8a6b44';
+    c.fill();
+    c.stroke();
+    c.restore();
+  };
+
+  for (let i = 0; i < 4; i++) {
+    drawPoint((i * Math.PI) / 2 + Math.PI / 4, radius * 0.62, radius * 0.14, false);
+  }
+  for (let i = 0; i < 4; i++) {
+    drawPoint((i * Math.PI) / 2, radius * 0.96, radius * 0.18, true);
+  }
+
+  // Center pin
+  c.beginPath();
+  c.arc(0, 0, radius * 0.08, 0, Math.PI * 2);
+  c.fillStyle = '#3f2d1b';
+  c.fill();
+
+  // Cardinal labels
+  c.font = 'bold 14px Georgia, serif';
+  c.fillStyle = '#3f2d1b';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  const offset = radius + 14;
+  c.fillText('N', 0, -offset);
+  c.fillText('S', 0, offset);
+  c.fillText('E', offset, 0);
+  c.fillText('W', -offset, 0);
+
+  c.restore();
+}
+
+function drawNauticalBorder(c, w, h) {
+  const m = BORDER_MARGIN;
+  const bar = 8;
+
+  c.save();
+  // Outer ink frame
+  c.strokeStyle = '#3b2918';
+  c.lineWidth = 2;
+  c.strokeRect(m - bar, m - bar, w - (m - bar) * 2, h - (m - bar) * 2);
+
+  // Inner ink frame
+  c.lineWidth = 1.5;
+  c.strokeRect(m, m, w - m * 2, h - m * 2);
+
+  // Alternating degree bars along top & bottom
+  const hSegs = 16;
+  const hStep = (w - m * 2) / hSegs;
+  for (let i = 0; i < hSegs; i++) {
+    if (i % 2 === 0) {
+      c.fillStyle = '#3b2918';
+      c.fillRect(m + i * hStep, m - bar, hStep, bar);
+      c.fillRect(m + i * hStep, h - m, hStep, bar);
+    }
+  }
+
+  // Alternating degree bars along left & right
+  const vSegs = 10;
+  const vStep = (h - m * 2) / vSegs;
+  for (let j = 0; j < vSegs; j++) {
+    if (j % 2 === 0) {
+      c.fillStyle = '#3b2918';
+      c.fillRect(m - bar, m + j * vStep, bar, vStep);
+      c.fillRect(w - m, m + j * vStep, bar, vStep);
+    }
+  }
+
+  // Corner squares
+  c.fillStyle = '#3b2918';
+  c.fillRect(m - bar, m - bar, bar, bar);
+  c.fillRect(w - m, m - bar, bar, bar);
+  c.fillRect(m - bar, h - m, bar, bar);
+  c.fillRect(w - m, h - m, bar, bar);
+
+  c.restore();
+}
+
+function drawChartLabels(c, w, h) {
+  c.save();
+  c.fillStyle = 'rgba(64, 44, 24, 0.55)';
+  c.font = 'italic 20px Georgia, serif';
+  c.textAlign = 'center';
+  c.fillText('MARE  INCOGNITUM', w * 0.5, h * 0.16);
+
+  c.font = 'italic 12px Georgia, serif';
+  c.fillText('Soundings in Fathoms', w * 0.5, h - BORDER_MARGIN - 16);
+
+  // Subtle decorative title cartouche in lower-left corner
+  const cw = 180;
+  const ch = 46;
+  const cx = BORDER_MARGIN + 22;
+  const cy = h - BORDER_MARGIN - ch - 20;
+  c.fillStyle = 'rgba(239, 227, 198, 0.85)';
+  c.strokeStyle = 'rgba(59, 41, 24, 0.7)';
+  c.lineWidth = 1.2;
+  c.fillRect(cx, cy, cw, ch);
+  c.strokeRect(cx, cy, cw, ch);
+  c.strokeRect(cx + 3, cy + 3, cw - 6, ch - 6);
+
+  c.fillStyle = '#3b2918';
+  c.font = 'bold 12px Georgia, serif';
+  c.fillText('TABULA MARIS', cx + cw / 2, cy + 19);
+  c.font = 'italic 10px Georgia, serif';
+  c.fillText('Single-Sheet Nautical Chart', cx + cw / 2, cy + 34);
+  c.restore();
+}
+
+function renderChart() {
+  const { width: w, height: h, dpr } = state;
+  chartCanvas.width = Math.max(1, Math.floor(w * dpr));
+  chartCanvas.height = Math.max(1, Math.floor(h * dpr));
+  chartCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const rand = mulberry32(1642);
+
+  drawParchmentBackground(chartCtx, w, h, rand);
+  drawRhumbLines(chartCtx, w, h);
+
+  // Coastal landmasses / islands placed around the edges
+  drawIsland(chartCtx, w * 0.15, h * 0.24, Math.min(w, h) * 0.11, Math.min(w, h) * 0.08, 12, rand, 'Isle of Vellum');
+  drawIsland(chartCtx, w * 0.83, h * 0.27, Math.min(w, h) * 0.09, Math.min(w, h) * 0.11, 11, rand, 'Caput Ventus');
+  drawIsland(chartCtx, w * 0.78, h * 0.77, Math.min(w, h) * 0.12, Math.min(w, h) * 0.075, 13, rand, 'Siren Shoals');
+  drawIsland(chartCtx, w * 0.24, h * 0.64, Math.min(w, h) * 0.05, Math.min(w, h) * 0.04, 9, rand, '');
+
+  // Central compass rose
+  drawCompassRose(chartCtx, w * 0.5, h * 0.5, Math.min(w, h) * 0.11);
+
+  drawChartLabels(chartCtx, w, h);
+  drawNauticalBorder(chartCtx, w, h);
+}
+
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  state.width = window.innerWidth;
+  state.height = window.innerHeight;
+  state.dpr = window.devicePixelRatio || 1;
+
+  canvas.width = Math.max(1, Math.floor(state.width * state.dpr));
+  canvas.height = Math.max(1, Math.floor(state.height * state.dpr));
+  ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+
+  // Keep player centered on first load, clamped on subsequent resizes
+  if (player.x === 0 && player.y === 0) {
+    player.x = rect.width ? state.width * 0.5 : state.width * 0.5;
+    player.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
+  } else {
+    clampPlayer();
+  }
+
+  renderChart();
+}
+
+function clampPlayer() {
+  const minX = BORDER_MARGIN + player.radius;
+  const maxX = state.width - BORDER_MARGIN - player.radius;
+  const minY = BORDER_MARGIN + player.radius;
+  const maxY = state.height - BORDER_MARGIN - player.radius;
+  player.x = Math.max(minX, Math.min(maxX, player.x));
+  player.y = Math.max(minY, Math.min(maxY, player.y));
+}
 
 // Input listeners
 window.addEventListener('keydown', (e) => {
@@ -26,6 +428,8 @@ window.addEventListener('keyup', (e) => {
   state.keys.delete(e.key.toLowerCase());
 });
 
+window.addEventListener('resize', resize);
+
 function update(dt) {
   let dx = 0;
   let dy = 0;
@@ -35,28 +439,43 @@ function update(dt) {
   if (state.keys.has('arrowup') || state.keys.has('w')) dy -= 1;
   if (state.keys.has('arrowdown') || state.keys.has('s')) dy += 1;
 
-  // Normalize diagonal movement
-  if (dx !== 0 && dy !== 0) {
+  if (dx !== 0 || dy !== 0) {
     const length = Math.hypot(dx, dy);
     dx /= length;
     dy /= length;
+    player.angle = Math.atan2(dy, dx);
+    player.x += dx * player.speed * dt;
+    player.y += dy * player.speed * dt;
+    clampPlayer();
   }
+}
 
-  player.x += dx * player.speed * dt;
-  player.y += dy * player.speed * dt;
+function drawPlayer() {
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(player.angle);
 
-  // Keep player inside canvas bounds
-  player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
-  player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
+  // Simple ink-and-crimson compass ship pointer
+  ctx.beginPath();
+  ctx.moveTo(player.radius + 3, 0);
+  ctx.lineTo(-player.radius, -player.radius * 0.65);
+  ctx.lineTo(-player.radius * 0.5, 0);
+  ctx.lineTo(-player.radius, player.radius * 0.65);
+  ctx.closePath();
+
+  ctx.fillStyle = '#8b2e24';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#2d1c10';
+  ctx.stroke();
+
+  ctx.restore();
 }
 
 function draw() {
-  // Clear canvas
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // Draw player
-  ctx.fillStyle = player.color;
-  ctx.fillRect(player.x, player.y, player.width, player.height);
+  ctx.clearRect(0, 0, state.width, state.height);
+  ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
+  drawPlayer();
 }
 
 function gameLoop(timestamp) {
@@ -69,7 +488,7 @@ function gameLoop(timestamp) {
   requestAnimationFrame(gameLoop);
 }
 
-// Start loop
+resize();
 requestAnimationFrame((timestamp) => {
   state.lastTime = timestamp;
   gameLoop(timestamp);
