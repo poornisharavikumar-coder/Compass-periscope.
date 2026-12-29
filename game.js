@@ -28,6 +28,8 @@ const state = {
   shakeIntensity: 0,
   started: false,
   lowHazard: true,
+  level: 1,
+  level2Unlocked: localStorage.getItem('chartRangerLevel2Unlocked') === 'true',
   gameOver: false,
   invulnTimer: 0,
 };
@@ -471,11 +473,30 @@ function resize() {
   renderChart();
 }
 
+function selectLevel(levelNum) {
+  if (levelNum === 2 && !state.level2Unlocked) {
+    waves.popups.push({
+      x: state.width * 0.5,
+      y: state.height * 0.36,
+      text: 'Clear 2 waves in Level 1 to unlock!',
+      color: '#8b2e24',
+      alpha: 1,
+      vy: -20,
+    });
+    return;
+  }
+  state.level = levelNum;
+  state.lowHazard = levelNum === 1;
+  state.started = false;
+  resetGame();
+}
+
 function buildStageLayout(waveNum) {
   const cx = state.width * 0.5;
   const cy = state.height * 0.5;
   const rx = Math.min(state.width, state.height);
-  const layoutIndex = (waveNum - 1) % 4;
+  // Level 1 stays Open Sea; Level 2 cycles through shifting arena geometry
+  const layoutIndex = state.level === 1 ? 0 : ((waveNum - 1) % 3) + 1;
   stage.fadeProgress = 0;
 
   if (layoutIndex === 0) {
@@ -751,6 +772,14 @@ window.addEventListener('keydown', (e) => {
     state.lowHazard = !state.lowHazard;
     return;
   }
+  if (key === '1') {
+    selectLevel(1);
+    return;
+  }
+  if (key === '2') {
+    selectLevel(2);
+    return;
+  }
   if (!state.started && key === 'enter') {
     beginWaveChallenge();
     return;
@@ -924,6 +953,20 @@ function update(dt) {
         if (state.wavesCompleted > state.bestWave) {
           state.bestWave = state.wavesCompleted;
           localStorage.setItem('chartRangerBestWave', String(state.bestWave));
+        }
+
+        // Unlock Level 2 after completing 2 waves in Level 1
+        if (state.level === 1 && state.wavesCompleted >= 2 && !state.level2Unlocked) {
+          state.level2Unlocked = true;
+          localStorage.setItem('chartRangerLevel2Unlocked', 'true');
+          waves.popups.push({
+            x: state.width * 0.5,
+            y: state.height * 0.34,
+            text: 'LEVEL 2 UNLOCKED! Press 2 to enter Shifting Reefs',
+            color: '#2f5d3a',
+            alpha: 1,
+            vy: -18,
+          });
         }
 
         waves.popups.push({
@@ -1817,11 +1860,21 @@ function draw() {
 
     ctx.font = 'bold 15px Georgia, serif';
     ctx.fillStyle = '#3b2918';
-    ctx.fillText('PRESS ENTER TO BEGIN WAVE 1', state.width * 0.5, py + 21);
+    ctx.fillText(
+      state.level === 1 ? 'LVL 1: BEGINNER CHART — PRESS ENTER' : 'LVL 2: SHIFTING REEFS — PRESS ENTER',
+      state.width * 0.5,
+      py + 21
+    );
 
     ctx.font = 'italic 11px Georgia, serif';
     ctx.fillStyle = 'rgba(59, 41, 24, 0.8)';
-    ctx.fillText('Practice moving, shooting & reloading safely', state.width * 0.5, py + 39);
+    ctx.fillText(
+      state.level2Unlocked
+        ? '1: Beginner  •  2: Shifting Reefs  •  H: Low Hazard'
+        : 'Clear 2 waves to unlock Level 2  •  H: Low Hazard',
+      state.width * 0.5,
+      py + 39
+    );
   }
   ctx.restore();
 }
