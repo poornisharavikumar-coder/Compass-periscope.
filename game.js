@@ -26,6 +26,8 @@ const state = {
   bestCombo: 0,
   shakeTimer: 0,
   shakeIntensity: 0,
+  started: false,
+  lowHazard: true,
   gameOver: false,
   invulnTimer: 0,
 };
@@ -453,7 +455,6 @@ function resize() {
     ranger.x = state.width * 0.5;
     ranger.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
     spawnInitialPickups();
-    startWave(1);
   } else {
     clampRanger();
   }
@@ -461,10 +462,20 @@ function resize() {
   renderChart();
 }
 
+function beginWaveChallenge() {
+  if (state.started) return;
+  state.started = true;
+  waves.enemies = [];
+  waves.effects = [];
+  waves.popups = [];
+  startWave(1);
+}
+
 function startWave(waveNum) {
   waves.current = waveNum;
   waves.toSpawn = 3 + waveNum * 2;
-  waves.spawnInterval = Math.max(0.45, 1.25 - waveNum * 0.1);
+  const baseInterval = Math.max(0.45, 1.25 - waveNum * 0.1);
+  waves.spawnInterval = state.lowHazard ? baseInterval * 1.4 : baseInterval;
   waves.spawnTimer = 0.6;
   waves.betweenTimer = 0;
   waves.bannerTimer = 2.0;
@@ -497,7 +508,7 @@ function spawnEnemy() {
   else if (w >= 2 && roll > 0.56) type = 'skirmisher';
   else if (w >= 2 && roll > 0.34) type = 'raider';
 
-  const speedScale = 1 + (w - 1) * 0.08;
+  const speedScale = (1 + (w - 1) * 0.08) * (state.lowHazard ? 0.68 : 1);
   const specs = {
     scout: { radius: 13, hp: 1, speed: 92 * speedScale, color: '#6b3e26', points: 10 },
     raider: { radius: 17, hp: 2, speed: 62 * speedScale, color: '#3b3532', points: 25 },
@@ -668,6 +679,14 @@ window.addEventListener('keydown', (e) => {
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
     e.preventDefault();
   }
+  if (key === 'h') {
+    state.lowHazard = !state.lowHazard;
+    return;
+  }
+  if (!state.started && key === 'enter') {
+    beginWaveChallenge();
+    return;
+  }
   if (state.gameOver) {
     if (key === 'r' || key === ' ') resetGame();
     return;
@@ -778,46 +797,48 @@ function update(dt) {
     }
   }
 
-  // Wave spawning logic
-  if (waves.toSpawn > 0) {
-    waves.spawnTimer -= dt;
-    if (waves.spawnTimer <= 0) {
-      spawnEnemy();
-      waves.toSpawn -= 1;
-      waves.spawnTimer = waves.spawnInterval;
-    }
-  } else if (waves.enemies.length === 0) {
-    if (waves.betweenTimer === 0) {
-      state.wavesCompleted += 1;
-      const baseBonus = 100 * waves.current;
-      const cleanBonus = state.waveDamageTaken ? 0 : 50;
-      const waveBonus = baseBonus + cleanBonus;
-      state.score += waveBonus;
-
-      if (state.score > state.highScore) {
-        state.highScore = state.score;
-        localStorage.setItem('chartRangerHighScore', String(state.highScore));
+  // Wave spawning logic (only runs after challenge begins)
+  if (state.started) {
+    if (waves.toSpawn > 0) {
+      waves.spawnTimer -= dt;
+      if (waves.spawnTimer <= 0) {
+        spawnEnemy();
+        waves.toSpawn -= 1;
+        waves.spawnTimer = waves.spawnInterval;
       }
-      if (state.wavesCompleted > state.bestWave) {
-        state.bestWave = state.wavesCompleted;
-        localStorage.setItem('chartRangerBestWave', String(state.bestWave));
-      }
+    } else if (waves.enemies.length === 0) {
+      if (waves.betweenTimer === 0) {
+        state.wavesCompleted += 1;
+        const baseBonus = 100 * waves.current;
+        const cleanBonus = state.waveDamageTaken ? 0 : 50;
+        const waveBonus = baseBonus + cleanBonus;
+        state.score += waveBonus;
 
-      waves.popups.push({
-        x: state.width * 0.5,
-        y: state.height * 0.42,
-        text: cleanBonus > 0
-          ? `Wave ${waves.current} Cleared! +${baseBonus} (Clean +${cleanBonus})`
-          : `Wave ${waves.current} Cleared! +${baseBonus}`,
-        color: '#2f5d3a',
-        alpha: 1,
-        vy: -24,
-      });
-      if (ammo.pickups.length < ammo.maxPickups) spawnPickup();
-    }
-    waves.betweenTimer += dt;
-    if (waves.betweenTimer >= 2.0) {
-      startWave(waves.current + 1);
+        if (state.score > state.highScore) {
+          state.highScore = state.score;
+          localStorage.setItem('chartRangerHighScore', String(state.highScore));
+        }
+        if (state.wavesCompleted > state.bestWave) {
+          state.bestWave = state.wavesCompleted;
+          localStorage.setItem('chartRangerBestWave', String(state.bestWave));
+        }
+
+        waves.popups.push({
+          x: state.width * 0.5,
+          y: state.height * 0.42,
+          text: cleanBonus > 0
+            ? `Wave ${waves.current} Cleared! +${baseBonus} (Clean +${cleanBonus})`
+            : `Wave ${waves.current} Cleared! +${baseBonus}`,
+          color: '#2f5d3a',
+          alpha: 1,
+          vy: -24,
+        });
+        if (ammo.pickups.length < ammo.maxPickups) spawnPickup();
+      }
+      waves.betweenTimer += dt;
+      if (waves.betweenTimer >= 2.0) {
+        startWave(waves.current + 1);
+      }
     }
   }
 
@@ -861,11 +882,12 @@ function update(dt) {
             vy: -36,
           });
           // Chance to drop a limited arrow bundle where enemy fell
-          if (ammo.pickups.length < ammo.maxPickups && Math.random() < 0.28) {
+          const dropChance = state.lowHazard ? 0.45 : 0.28;
+          if (ammo.pickups.length < ammo.maxPickups && Math.random() < dropChance) {
             ammo.pickups.push({
               x: e.x,
               y: e.y,
-              amount: 2,
+              amount: state.lowHazard ? 3 : 2,
               radius: 12,
               pulse: 0,
             });
@@ -1583,6 +1605,49 @@ function draw() {
 
   drawAmmoHUD();
   drawWaveHUD();
+
+  // Low Hazard mode badge & pre-challenge banner
+  ctx.save();
+  const badgeW = 148;
+  const badgeH = 26;
+  const badgeX = state.width * 0.5 - badgeW / 2;
+  const badgeY = BORDER_MARGIN + 18;
+  ctx.fillStyle = state.lowHazard ? 'rgba(218, 232, 210, 0.92)' : 'rgba(239, 227, 198, 0.88)';
+  ctx.strokeStyle = state.lowHazard ? '#2f5d3a' : 'rgba(59, 41, 24, 0.7)';
+  ctx.lineWidth = 1.4;
+  ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+  ctx.strokeRect(badgeX, badgeY, badgeW, badgeH);
+
+  ctx.font = 'bold 11px Georgia, serif';
+  ctx.fillStyle = state.lowHazard ? '#2f5d3a' : '#3b2918';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    state.lowHazard ? 'LOW HAZARD: ON (H)' : 'LOW HAZARD: OFF (H)',
+    state.width * 0.5,
+    badgeY + badgeH / 2
+  );
+
+  if (!state.started && !state.gameOver) {
+    const pw = 300;
+    const ph = 54;
+    const px = state.width * 0.5 - pw / 2;
+    const py = state.height - BORDER_MARGIN - ph - 36;
+    ctx.fillStyle = 'rgba(239, 227, 198, 0.94)';
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 2;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeRect(px, py, pw, ph);
+
+    ctx.font = 'bold 15px Georgia, serif';
+    ctx.fillStyle = '#3b2918';
+    ctx.fillText('PRESS ENTER TO BEGIN WAVE 1', state.width * 0.5, py + 21);
+
+    ctx.font = 'italic 11px Georgia, serif';
+    ctx.fillStyle = 'rgba(59, 41, 24, 0.8)';
+    ctx.fillText('Practice moving, shooting & reloading safely', state.width * 0.5, py + 39);
+  }
+  ctx.restore();
 }
 
 function gameLoop(timestamp) {
