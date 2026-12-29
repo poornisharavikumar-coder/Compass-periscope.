@@ -14,6 +14,18 @@ const state = {
   dpr: 1,
   lastTime: 0,
   keys: new Set(),
+  fireCooldown: 0,
+  emptyFlash: 0,
+  pickupSpawnTimer: 0,
+};
+
+// Ammunition system state
+const ammo = {
+  current: 12,
+  max: 12,
+  arrows: [],
+  pickups: [],
+  maxPickups: 3,
 };
 
 // Ranger character entity
@@ -397,7 +409,6 @@ function renderChart() {
 }
 
 function resize() {
-  const rect = canvas.getBoundingClientRect();
   state.width = window.innerWidth;
   state.height = window.innerHeight;
   state.dpr = window.devicePixelRatio || 1;
@@ -410,11 +421,57 @@ function resize() {
   if (ranger.x === 0 && ranger.y === 0) {
     ranger.x = state.width * 0.5;
     ranger.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
+    spawnInitialPickups();
   } else {
     clampRanger();
   }
 
   renderChart();
+}
+
+function spawnPickup() {
+  if (ammo.pickups.length >= ammo.maxPickups) return;
+  const pad = BORDER_MARGIN + 64;
+  const x = pad + Math.random() * Math.max(40, state.width - pad * 2);
+  const y = pad + Math.random() * Math.max(40, state.height - pad * 2);
+  ammo.pickups.push({
+    x,
+    y,
+    amount: 3,
+    radius: 13,
+    pulse: Math.random() * Math.PI * 2,
+  });
+}
+
+function spawnInitialPickups() {
+  ammo.pickups = [];
+  for (let i = 0; i < 2; i++) {
+    spawnPickup();
+  }
+}
+
+function fireArrow(targetAngle = ranger.angle) {
+  if (state.fireCooldown > 0) return;
+
+  if (ammo.current <= 0) {
+    state.emptyFlash = 0.6;
+    state.fireCooldown = 0.25;
+    return;
+  }
+
+  ammo.current -= 1;
+  state.fireCooldown = 0.22;
+  ranger.angle = targetAngle;
+
+  const speed = 560;
+  ammo.arrows.push({
+    x: ranger.x + Math.cos(targetAngle) * (ranger.radius + 4),
+    y: ranger.y + Math.sin(targetAngle) * (ranger.radius + 4),
+    vx: Math.cos(targetAngle) * speed,
+    vy: Math.sin(targetAngle) * speed,
+    angle: targetAngle,
+    length: 22,
+  });
 }
 
 function clampRanger() {
@@ -432,7 +489,19 @@ window.addEventListener('keydown', (e) => {
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
     e.preventDefault();
   }
+  if (key === ' ') {
+    fireArrow(ranger.angle);
+  }
   state.keys.add(key);
+});
+
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const angle = Math.atan2(my - ranger.y, mx - ranger.x);
+  fireArrow(angle);
 });
 
 window.addEventListener('keyup', (e) => {
@@ -500,6 +569,46 @@ function update(dt) {
     ranger.walkPhase += dt * (4 + (currentSpeed / ranger.maxSpeed) * 8);
   } else {
     ranger.moving = false;
+  }
+
+  // Cooldowns & feedback timers
+  if (state.fireCooldown > 0) state.fireCooldown -= dt;
+  if (state.emptyFlash > 0) state.emptyFlash -= dt;
+
+  // Update arrows in flight
+  for (let i = ammo.arrows.length - 1; i >= 0; i--) {
+    const arrow = ammo.arrows[i];
+    arrow.x += arrow.vx * dt;
+    arrow.y += arrow.vy * dt;
+
+    if (
+      arrow.x < BORDER_MARGIN ||
+      arrow.x > state.width - BORDER_MARGIN ||
+      arrow.y < BORDER_MARGIN ||
+      arrow.y > state.height - BORDER_MARGIN
+    ) {
+      ammo.arrows.splice(i, 1);
+    }
+  }
+
+  // Update pickups & check ranger collection
+  for (let i = ammo.pickups.length - 1; i >= 0; i--) {
+    const p = ammo.pickups[i];
+    p.pulse += dt * 3;
+    const dist = Math.hypot(ranger.x - p.x, ranger.y - p.y);
+    if (dist < ranger.radius + p.radius && ammo.current < ammo.max) {
+      ammo.current = Math.min(ammo.max, ammo.current + p.amount);
+      ammo.pickups.splice(i, 1);
+    }
+  }
+
+  // Slowly replenish limited arrow bundles on the chart
+  if (ammo.pickups.length < ammo.maxPickups) {
+    state.pickupSpawnTimer += dt;
+    if (state.pickupSpawnTimer >= 8) {
+      state.pickupSpawnTimer = 0;
+      spawnPickup();
+    }
   }
 }
 
@@ -597,10 +706,157 @@ function drawRanger() {
   ctx.restore();
 }
 
+function drawArrows() {
+  ammo.arrows.forEach((arrow) => {
+    ctx.save();
+    ctx.translate(arrow.x, arrow.y);
+    ctx.rotate(arrow.angle);
+
+    // Shaft
+    ctx.strokeStyle = '#4a2f1b';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-arrow.length * 0.5, 0);
+    ctx.lineTo(arrow.length * 0.5, 0);
+    ctx.stroke();
+
+    // Iron/ink arrowhead
+    ctx.fillStyle = '#2d1c10';
+    ctx.beginPath();
+    ctx.moveTo(arrow.length * 0.5 + 4, 0);
+    ctx.lineTo(arrow.length * 0.5 - 3, -3.5);
+    ctx.lineTo(arrow.length * 0.5 - 3, 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Fletching feathers
+    ctx.strokeStyle = '#8b2e24';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-arrow.length * 0.5, 0);
+    ctx.lineTo(-arrow.length * 0.5 - 4, -3.2);
+    ctx.moveTo(-arrow.length * 0.5, 0);
+    ctx.lineTo(-arrow.length * 0.5 - 4, 3.2);
+    ctx.stroke();
+
+    ctx.restore();
+  });
+}
+
+function drawPickups() {
+  ammo.pickups.forEach((p) => {
+    const glow = 0.25 + (Math.sin(p.pulse) + 1) * 0.15;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Subtle pulsing ring
+    ctx.strokeStyle = `rgba(139, 46, 36, ${glow})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, p.radius + 4 + Math.sin(p.pulse) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Parchment token
+    ctx.fillStyle = 'rgba(239, 227, 198, 0.92)';
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Crossed tiny arrows icon
+    for (const a of [-0.45, 0.45]) {
+      ctx.save();
+      ctx.rotate(a);
+      ctx.strokeStyle = '#4a2f1b';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-7, 0);
+      ctx.lineTo(6, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#8b2e24';
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(4, -2.5);
+      ctx.lineTo(4, 2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // +3 label
+    ctx.font = 'bold 10px Georgia, serif';
+    ctx.fillStyle = '#3b2918';
+    ctx.textAlign = 'center';
+    ctx.fillText(`+${p.amount}`, 0, p.radius + 11);
+
+    ctx.restore();
+  });
+}
+
+function drawAmmoHUD() {
+  const x = BORDER_MARGIN + 18;
+  const y = BORDER_MARGIN + 18;
+  const w = 178;
+  const h = 54;
+
+  ctx.save();
+  // Parchment card
+  ctx.fillStyle = state.emptyFlash > 0 ? 'rgba(232, 188, 178, 0.94)' : 'rgba(239, 227, 198, 0.9)';
+  ctx.strokeStyle = state.emptyFlash > 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeRect(x, y, w, h);
+
+  // Header & count
+  ctx.font = 'bold 12px Georgia, serif';
+  ctx.fillStyle = ammo.current === 0 ? '#8b2e24' : '#3b2918';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`QUIVER  ${ammo.current} / ${ammo.max}`, x + 10, y + 8);
+
+  // Individual arrow slots
+  const slotX = x + 11;
+  const slotY = y + 32;
+  const gap = 13.5;
+  for (let i = 0; i < ammo.max; i++) {
+    const filled = i < ammo.current;
+    ctx.strokeStyle = filled ? '#4a2f1b' : 'rgba(74, 47, 27, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(slotX + i * gap, slotY + 12);
+    ctx.lineTo(slotX + i * gap, slotY - 2);
+    ctx.stroke();
+
+    ctx.fillStyle = filled ? '#8b2e24' : 'rgba(139, 46, 36, 0.18)';
+    ctx.beginPath();
+    ctx.moveTo(slotX + i * gap, slotY - 5);
+    ctx.lineTo(slotX + i * gap - 3, slotY);
+    ctx.lineTo(slotX + i * gap + 3, slotY);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Controls hint below card
+  ctx.font = 'italic 11px Georgia, serif';
+  ctx.fillStyle = ammo.current === 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.78)';
+  ctx.fillText(
+    ammo.current === 0 ? 'Out of arrows! Gather a bundle.' : 'Space / Click to shoot',
+    x + 2,
+    y + h + 6
+  );
+
+  ctx.restore();
+}
+
 function draw() {
   ctx.clearRect(0, 0, state.width, state.height);
   ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
+  drawPickups();
+  drawArrows();
   drawRanger();
+  drawAmmoHUD();
 }
 
 function gameLoop(timestamp) {
