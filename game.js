@@ -473,12 +473,12 @@ function beginWaveChallenge() {
 
 function startWave(waveNum) {
   waves.current = waveNum;
-  waves.toSpawn = 3 + waveNum * 2;
-  const baseInterval = Math.max(0.45, 1.25 - waveNum * 0.1);
+  waves.toSpawn = waveNum === 1 ? 4 : 3 + waveNum * 2;
+  const baseInterval = waveNum === 1 ? 1.6 : Math.max(0.45, 1.25 - waveNum * 0.1);
   waves.spawnInterval = state.lowHazard ? baseInterval * 1.4 : baseInterval;
   waves.spawnTimer = 0.6;
   waves.betweenTimer = 0;
-  waves.bannerTimer = 2.0;
+  waves.bannerTimer = 2.2;
   state.waveDamageTaken = false;
 }
 
@@ -694,7 +694,7 @@ window.addEventListener('keydown', (e) => {
   if (key === ' ') {
     fireArrow(ranger.angle);
   }
-  if (key === 'r') {
+  if (key === 'r' || key === 'e') {
     startReload();
   }
   state.keys.add(key);
@@ -1542,7 +1542,11 @@ function drawWaveHUD() {
     ctx.fillStyle = '#3b2918';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`— WAVE ${waves.current} —`, state.width * 0.5, state.height * 0.3);
+    ctx.fillText(
+      waves.current === 1 ? '— BEGINNER WAVE 1 —' : `— WAVE ${waves.current} —`,
+      state.width * 0.5,
+      state.height * 0.3
+    );
     ctx.restore();
   }
 
