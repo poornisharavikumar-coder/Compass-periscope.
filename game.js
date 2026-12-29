@@ -58,14 +58,14 @@ const stage = {
 const ammo = {
   current: 6,
   max: 6,
-  reserve: 12,
-  maxReserve: 18,
+  reserve: 9,
+  maxReserve: 12,
   reloading: false,
   reloadTimer: 0,
-  reloadDuration: 1.1,
+  reloadDuration: 1.35,
   arrows: [],
   pickups: [],
-  maxPickups: 3,
+  maxPickups: 2,
 };
 
 // Ranger character entity
@@ -536,13 +536,13 @@ function beginWaveChallenge() {
 
 function startWave(waveNum) {
   waves.current = waveNum;
-  waves.toSpawn = waveNum === 1 ? 4 : 3 + waveNum * 2;
-  const baseInterval = waveNum === 1 ? 1.6 : Math.max(0.45, 1.25 - waveNum * 0.1);
+  waves.toSpawn = waveNum === 1 ? 4 : 4 + waveNum * 3;
+  const baseInterval = waveNum === 1 ? 1.5 : Math.max(0.32, 1.15 - waveNum * 0.11);
   waves.spawnInterval = state.lowHazard ? baseInterval * 1.4 : baseInterval;
   waves.spawnTimer = 0.6;
   waves.betweenTimer = 0;
   waves.bannerTimer = 2.2;
-  const baseTime = Math.max(20, 45 - (waveNum - 1) * 3);
+  const baseTime = Math.max(18, 42 - (waveNum - 1) * 3);
   waves.timeLimit = state.lowHazard ? baseTime + 10 : baseTime;
   waves.timeLeft = waves.timeLimit;
   state.waveDamageTaken = false;
@@ -575,12 +575,13 @@ function spawnEnemy() {
   else if (w >= 2 && roll > 0.56) type = 'skirmisher';
   else if (w >= 2 && roll > 0.34) type = 'raider';
 
-  const speedScale = (1 + (w - 1) * 0.08) * (state.lowHazard ? 0.68 : 1);
+  const speedScale = (1 + (w - 1) * 0.11) * (state.lowHazard ? 0.68 : 1);
+  const raiderHp = w >= 4 ? 3 : 2;
   const specs = {
-    scout: { radius: 13, hp: 1, speed: 92 * speedScale, color: '#6b3e26', points: 10 },
-    raider: { radius: 17, hp: 2, speed: 62 * speedScale, color: '#3b3532', points: 25 },
-    wraith: { radius: 12, hp: 1, speed: 122 * speedScale, color: '#2b5559', points: 20 },
-    skirmisher: { radius: 13, hp: 1, speed: 108 * speedScale, color: '#5c3b5c', points: 20 },
+    scout: { radius: 13, hp: 1, speed: 96 * speedScale, color: '#6b3e26', points: 10 },
+    raider: { radius: 17, hp: raiderHp, speed: 66 * speedScale, color: '#3b3532', points: 30 },
+    wraith: { radius: 12, hp: 1, speed: 128 * speedScale, color: '#2b5559', points: 25 },
+    skirmisher: { radius: 13, hp: 1, speed: 112 * speedScale, color: '#5c3b5c', points: 20 },
   };
   const s = specs[type];
 
@@ -626,7 +627,7 @@ function resetGame() {
   ranger.hp = ranger.maxHp;
 
   ammo.current = ammo.max;
-  ammo.reserve = 12;
+  ammo.reserve = 9;
   ammo.reloading = false;
   ammo.reloadTimer = 0;
   ammo.arrows = [];
@@ -995,12 +996,12 @@ function update(dt) {
             vy: -36,
           });
           // Chance to drop a limited arrow bundle where enemy fell
-          const dropChance = state.lowHazard ? 0.45 : 0.28;
+          const dropChance = state.lowHazard ? 0.28 : 0.18;
           if (ammo.pickups.length < ammo.maxPickups && Math.random() < dropChance) {
             ammo.pickups.push({
               x: e.x,
               y: e.y,
-              amount: state.lowHazard ? 3 : 2,
+              amount: 2,
               radius: 12,
               pulse: 0,
             });
@@ -1210,7 +1211,7 @@ function update(dt) {
   // Slowly replenish limited arrow bundles on the chart
   if (ammo.pickups.length < ammo.maxPickups) {
     state.pickupSpawnTimer += dt;
-    if (state.pickupSpawnTimer >= 8) {
+    if (state.pickupSpawnTimer >= 12) {
       state.pickupSpawnTimer = 0;
       spawnPickup();
     }
