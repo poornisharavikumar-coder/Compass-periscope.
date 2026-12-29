@@ -30,7 +30,9 @@ const state = {
   lowHazard: true,
   level: 1,
   level2Unlocked: localStorage.getItem('chartRangerLevel2Unlocked') === 'true',
+  victory: false,
   gameOver: false,
+  defeatReason: '',
   invulnTimer: 0,
 };
 
@@ -627,6 +629,16 @@ function spawnEnemy() {
   });
 }
 
+function triggerGameOver(reason) {
+  if (state.gameOver) return;
+  state.defeatReason = reason;
+  if (state.score > state.highScore) {
+    state.highScore = state.score;
+    localStorage.setItem('chartRangerHighScore', String(state.highScore));
+  }
+  state.gameOver = true;
+}
+
 function resetGame() {
   state.score = 0;
   state.wavesCompleted = 0;
@@ -635,7 +647,9 @@ function resetGame() {
   state.bestCombo = 0;
   state.shakeTimer = 0;
   state.shakeIntensity = 0;
+  state.victory = false;
   state.gameOver = false;
+  state.defeatReason = '';
   state.invulnTimer = 0;
   state.fireCooldown = 0;
   state.emptyFlash = 0;
@@ -784,6 +798,14 @@ window.addEventListener('keydown', (e) => {
     beginWaveChallenge();
     return;
   }
+  if (state.victory) {
+    if (state.level === 1 && (key === 'enter' || key === '2')) {
+      selectLevel(2);
+    } else if (key === 'r' || key === ' ') {
+      resetGame();
+    }
+    return;
+  }
   if (state.gameOver) {
     if (key === 'r' || key === ' ') resetGame();
     return;
@@ -828,7 +850,7 @@ function lerpAngle(current, target, factor) {
 }
 
 function update(dt) {
-  if (state.gameOver) return;
+  if (state.gameOver || state.victory) return;
 
   let ix = 0;
   let iy = 0;
@@ -910,11 +932,7 @@ function update(dt) {
         state.shakeTimer = 0.25;
         state.shakeIntensity = 7;
         if (ranger.hp <= 0) {
-          if (state.score > state.highScore) {
-            state.highScore = state.score;
-            localStorage.setItem('chartRangerHighScore', String(state.highScore));
-          }
-          state.gameOver = true;
+          triggerGameOver('Time Expired');
         } else {
           // Grant brief extension after timeout penalty
           waves.timeLeft = 12;
@@ -955,18 +973,13 @@ function update(dt) {
           localStorage.setItem('chartRangerBestWave', String(state.bestWave));
         }
 
-        // Unlock Level 2 after completing 2 waves in Level 1
-        if (state.level === 1 && state.wavesCompleted >= 2 && !state.level2Unlocked) {
+        // Unlock Level 2 & trigger Level 1 Victory after completing 2 waves
+        if (state.level === 1 && state.wavesCompleted >= 2) {
           state.level2Unlocked = true;
           localStorage.setItem('chartRangerLevel2Unlocked', 'true');
-          waves.popups.push({
-            x: state.width * 0.5,
-            y: state.height * 0.34,
-            text: 'LEVEL 2 UNLOCKED! Press 2 to enter Shifting Reefs',
-            color: '#2f5d3a',
-            alpha: 1,
-            vy: -18,
-          });
+          state.victory = true;
+        } else if (state.level === 2 && state.wavesCompleted >= 4) {
+          state.victory = true;
         }
 
         waves.popups.push({
@@ -1195,11 +1208,7 @@ function update(dt) {
         }
       });
       if (ranger.hp <= 0) {
-        if (state.score > state.highScore) {
-          state.highScore = state.score;
-          localStorage.setItem('chartRangerHighScore', String(state.highScore));
-        }
-        state.gameOver = true;
+        triggerGameOver('Defeated by Sea Raiders');
       }
     }
   }
@@ -1709,6 +1718,58 @@ function drawWaveHUD() {
     ctx.restore();
   }
 
+  // Victory overlay
+  if (state.victory) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(43, 33, 22, 0.48)';
+    ctx.fillRect(0, 0, state.width, state.height);
+
+    const vw = 360;
+    const vh = 176;
+    const vx = state.width * 0.5 - vw / 2;
+    const vy = state.height * 0.5 - vh / 2;
+    ctx.fillStyle = '#efe3c6';
+    ctx.strokeStyle = '#2f5d3a';
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(vx, vy, vw, vh);
+    ctx.strokeRect(vx, vy, vw, vh);
+    ctx.strokeRect(vx + 6, vy + 6, vw - 12, vh - 12);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#2f5d3a';
+    ctx.font = 'bold 23px Georgia, serif';
+    ctx.fillText(
+      state.level === 1 ? 'LEVEL 1 COMPLETE!' : 'CHART MASTERED!',
+      state.width * 0.5,
+      vy + 42
+    );
+
+    ctx.fillStyle = '#3b2918';
+    ctx.font = '14px Georgia, serif';
+    ctx.fillText(
+      state.level === 1
+        ? 'Shifting Reefs (Level 2) Unlocked!'
+        : `All ${state.wavesCompleted} waves conquered in Shifting Reefs!`,
+      state.width * 0.5,
+      vy + 74
+    );
+
+    ctx.font = 'bold 14px Georgia, serif';
+    ctx.fillText(`Score ${state.score}  •  Best ${state.highScore}`, state.width * 0.5, vy + 104);
+
+    ctx.font = 'italic 12px Georgia, serif';
+    ctx.fillStyle = 'rgba(59, 41, 24, 0.85)';
+    ctx.fillText(
+      state.level === 1
+        ? 'Press Enter / 2 for Level 2  •  R to Replay'
+        : 'Press R to Replay  •  1 for Level 1',
+      state.width * 0.5,
+      vy + 138
+    );
+    ctx.restore();
+  }
+
   // Game Over overlay
   if (state.gameOver) {
     ctx.save();
@@ -1730,19 +1791,25 @@ function drawWaveHUD() {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#8b2e24';
     ctx.font = 'bold 24px Georgia, serif';
-    ctx.fillText('VOYAGE LOST', state.width * 0.5, oy + 46);
+    ctx.fillText('VOYAGE LOST', state.width * 0.5, oy + 36);
+
+    if (state.defeatReason) {
+      ctx.fillStyle = '#5c261e';
+      ctx.font = 'italic 12px Georgia, serif';
+      ctx.fillText(state.defeatReason, state.width * 0.5, oy + 58);
+    }
 
     ctx.fillStyle = '#3b2918';
-    ctx.font = '15px Georgia, serif';
-    ctx.fillText(`Cleared ${state.wavesCompleted}  •  Score ${state.score}`, state.width * 0.5, oy + 78);
+    ctx.font = '14px Georgia, serif';
+    ctx.fillText(`Cleared ${state.wavesCompleted}  •  Score ${state.score}`, state.width * 0.5, oy + 84);
 
     ctx.fillStyle = '#2f5d3a';
-    ctx.font = '13px Georgia, serif';
-    ctx.fillText(`Best: ${state.highScore} (Waves: ${state.bestWave})`, state.width * 0.5, oy + 100);
+    ctx.font = '12px Georgia, serif';
+    ctx.fillText(`Best: ${state.highScore} (Waves: ${state.bestWave})`, state.width * 0.5, oy + 104);
 
-    ctx.font = 'italic 13px Georgia, serif';
+    ctx.font = 'italic 12px Georgia, serif';
     ctx.fillStyle = 'rgba(59, 41, 24, 0.85)';
-    ctx.fillText('Click or press R to chart again', state.width * 0.5, oy + 126);
+    ctx.fillText('Click or press R to chart again', state.width * 0.5, oy + 128);
     ctx.restore();
   }
 }
