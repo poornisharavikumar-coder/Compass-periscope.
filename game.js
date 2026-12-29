@@ -45,6 +45,13 @@ const waves = {
   bannerTimer: 0,
 };
 
+// Dynamic arena geometry (reef obstacles that change with each wave)
+const stage = {
+  layoutName: 'Open Sea',
+  obstacles: [],
+  fadeProgress: 1,
+};
+
 // Ammunition system state
 const ammo = {
   current: 6,
@@ -462,6 +469,60 @@ function resize() {
   renderChart();
 }
 
+function buildStageLayout(waveNum) {
+  const cx = state.width * 0.5;
+  const cy = state.height * 0.5;
+  const rx = Math.min(state.width, state.height);
+  const layoutIndex = (waveNum - 1) % 4;
+  stage.fadeProgress = 0;
+
+  if (layoutIndex === 0) {
+    stage.layoutName = 'Open Sea';
+    stage.obstacles = [];
+  } else if (layoutIndex === 1) {
+    stage.layoutName = 'Twin Reefs';
+    stage.obstacles = [
+      { x: cx - rx * 0.28, y: cy, radius: rx * 0.068 },
+      { x: cx + rx * 0.28, y: cy, radius: rx * 0.068 },
+    ];
+  } else if (layoutIndex === 2) {
+    stage.layoutName = 'Four Bastions';
+    const ox = state.width * 0.22;
+    const oy = state.height * 0.2;
+    stage.obstacles = [
+      { x: cx - ox, y: cy - oy, radius: rx * 0.056 },
+      { x: cx + ox, y: cy - oy, radius: rx * 0.056 },
+      { x: cx - ox, y: cy + oy, radius: rx * 0.056 },
+      { x: cx + ox, y: cy + oy, radius: rx * 0.056 },
+    ];
+  } else {
+    stage.layoutName = 'The Strait';
+    stage.obstacles = [
+      { x: cx - rx * 0.16, y: cy - rx * 0.2, radius: rx * 0.058 },
+      { x: cx + rx * 0.16, y: cy - rx * 0.2, radius: rx * 0.058 },
+      { x: cx - rx * 0.16, y: cy + rx * 0.2, radius: rx * 0.058 },
+      { x: cx + rx * 0.16, y: cy + rx * 0.2, radius: rx * 0.058 },
+    ];
+  }
+}
+
+function resolveObstacleCollision(entity) {
+  for (let i = 0; i < stage.obstacles.length; i++) {
+    const ob = stage.obstacles[i];
+    const r = ob.radius * stage.fadeProgress;
+    if (r <= 1) continue;
+    const dx = entity.x - ob.x;
+    const dy = entity.y - ob.y;
+    const dist = Math.hypot(dx, dy) || 0.001;
+    const minDist = entity.radius + r;
+    if (dist < minDist) {
+      const push = minDist - dist;
+      entity.x += (dx / dist) * push;
+      entity.y += (dy / dist) * push;
+    }
+  }
+}
+
 function beginWaveChallenge() {
   if (state.started) return;
   state.started = true;
@@ -480,6 +541,7 @@ function startWave(waveNum) {
   waves.betweenTimer = 0;
   waves.bannerTimer = 2.2;
   state.waveDamageTaken = false;
+  buildStageLayout(waveNum);
 }
 
 function spawnEnemy() {
@@ -770,6 +832,7 @@ function update(dt) {
 
   ranger.x += ranger.vx * dt;
   ranger.y += ranger.vy * dt;
+  resolveObstacleCollision(ranger);
   clampRanger();
 
   const currentSpeed = Math.hypot(ranger.vx, ranger.vy);
@@ -788,6 +851,9 @@ function update(dt) {
   if (state.invulnTimer > 0) state.invulnTimer -= dt;
   if (state.shakeTimer > 0) state.shakeTimer -= dt;
   if (waves.bannerTimer > 0) waves.bannerTimer -= dt;
+  if (stage.fadeProgress < 1) {
+    stage.fadeProgress = Math.min(1, stage.fadeProgress + dt * 2.2);
+  }
 
   // Reload timer update
   if (ammo.reloading) {
@@ -851,7 +917,18 @@ function update(dt) {
     arrow.y += arrow.vy * dt;
 
     let hit = false;
-    for (let j = waves.enemies.length - 1; j >= 0; j--) {
+    // Check arrow collision against solid stage reefs
+    for (let k = 0; k < stage.obstacles.length; k++) {
+      const ob = stage.obstacles[k];
+      const r = ob.radius * stage.fadeProgress;
+      if (r > 1 && checkSegmentCircleCollision(prevX, prevY, arrow.x, arrow.y, ob.x, ob.y, r)) {
+        hit = true;
+        waves.effects.push({ x: arrow.x, y: arrow.y, r: 3, alpha: 0.7, maxR: 12 });
+        break;
+      }
+    }
+    if (!hit) {
+      for (let j = waves.enemies.length - 1; j >= 0; j--) {
       const e = waves.enemies[j];
       if (checkSegmentCircleCollision(prevX, prevY, arrow.x, arrow.y, e.x, e.y, e.radius + 4)) {
         hit = true;
@@ -895,6 +972,7 @@ function update(dt) {
           waves.enemies.splice(j, 1);
         }
         break;
+      }
       }
     }
 
@@ -997,6 +1075,7 @@ function update(dt) {
 
     e.x += e.vx * dt;
     e.y += e.vy * dt;
+    resolveObstacleCollision(e);
     e.angle = lerpAngle(e.angle, Math.atan2(e.vy, e.vx), dt * 10);
 
     // Keep enemies inside chart bounds
@@ -1588,6 +1667,42 @@ function drawWaveHUD() {
   }
 }
 
+function drawStageObstacles() {
+  stage.obstacles.forEach((ob) => {
+    const r = ob.radius * stage.fadeProgress;
+    if (r <= 1) return;
+    ctx.save();
+    ctx.translate(ob.x, ob.y);
+
+    // Dashed shallow-water contour ring
+    ctx.strokeStyle = 'rgba(58, 72, 68, 0.34)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Reef / rock mass
+    ctx.fillStyle = '#c8b48e';
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner stone contour
+    ctx.strokeStyle = 'rgba(59, 41, 24, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, -r * 0.08, r * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  });
+}
+
 function draw() {
   ctx.clearRect(0, 0, state.width, state.height);
 
@@ -1598,6 +1713,7 @@ function draw() {
     ctx.translate(sx, sy);
   }
   ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
+  drawStageObstacles();
   drawPickups();
   drawEffects();
   drawArrows();
