@@ -17,6 +17,21 @@ const state = {
   fireCooldown: 0,
   emptyFlash: 0,
   pickupSpawnTimer: 0,
+  score: 0,
+  gameOver: false,
+  invulnTimer: 0,
+};
+
+// Wave & enemy system state
+const waves = {
+  current: 1,
+  enemies: [],
+  effects: [],
+  toSpawn: 0,
+  spawnTimer: 0,
+  spawnInterval: 1.2,
+  betweenTimer: 0,
+  bannerTimer: 0,
 };
 
 // Ammunition system state
@@ -47,6 +62,8 @@ const ranger = {
   turnSpeed: 12,
   moving: false,
   walkPhase: 0,
+  hp: 3,
+  maxHp: 3,
 };
 
 // Deterministic pseudo-random helper so the chart stays consistent on resize
@@ -427,11 +444,96 @@ function resize() {
     ranger.x = state.width * 0.5;
     ranger.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
     spawnInitialPickups();
+    startWave(1);
   } else {
     clampRanger();
   }
 
   renderChart();
+}
+
+function startWave(waveNum) {
+  waves.current = waveNum;
+  waves.toSpawn = 3 + waveNum * 2;
+  waves.spawnInterval = Math.max(0.45, 1.25 - waveNum * 0.1);
+  waves.spawnTimer = 0.6;
+  waves.betweenTimer = 0;
+  waves.bannerTimer = 2.0;
+}
+
+function spawnEnemy() {
+  const m = BORDER_MARGIN + 22;
+  const edge = Math.floor(Math.random() * 4);
+  let x = m;
+  let y = m;
+  if (edge === 0) {
+    x = m + Math.random() * (state.width - m * 2);
+    y = m;
+  } else if (edge === 1) {
+    x = m + Math.random() * (state.width - m * 2);
+    y = state.height - m;
+  } else if (edge === 2) {
+    x = m;
+    y = m + Math.random() * (state.height - m * 2);
+  } else {
+    x = state.width - m;
+    y = m + Math.random() * (state.height - m * 2);
+  }
+
+  const w = waves.current;
+  const roll = Math.random();
+  let type = 'scout';
+  if (w >= 3 && roll > 0.72) type = 'wraith';
+  else if (w >= 2 && roll > 0.45) type = 'raider';
+
+  const speedScale = 1 + (w - 1) * 0.08;
+  const specs = {
+    scout: { radius: 13, hp: 1, speed: 88 * speedScale, color: '#6b3e26', points: 10 },
+    raider: { radius: 17, hp: 2, speed: 62 * speedScale, color: '#3b3532', points: 25 },
+    wraith: { radius: 12, hp: 1, speed: 122 * speedScale, color: '#2b5559', points: 20 },
+  };
+  const s = specs[type];
+
+  waves.enemies.push({
+    x,
+    y,
+    type,
+    radius: s.radius,
+    hp: s.hp,
+    maxHp: s.hp,
+    speed: s.speed,
+    color: s.color,
+    points: s.points,
+    angle: 0,
+    hitFlash: 0,
+  });
+}
+
+function resetGame() {
+  state.score = 0;
+  state.gameOver = false;
+  state.invulnTimer = 0;
+  state.fireCooldown = 0;
+  state.emptyFlash = 0;
+  state.pickupSpawnTimer = 0;
+
+  ranger.x = state.width * 0.5;
+  ranger.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
+  ranger.vx = 0;
+  ranger.vy = 0;
+  ranger.hp = ranger.maxHp;
+
+  ammo.current = ammo.max;
+  ammo.reserve = 12;
+  ammo.reloading = false;
+  ammo.reloadTimer = 0;
+  ammo.arrows = [];
+
+  waves.enemies = [];
+  waves.effects = [];
+
+  spawnInitialPickups();
+  startWave(1);
 }
 
 function spawnPickup() {
@@ -518,6 +620,10 @@ window.addEventListener('keydown', (e) => {
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
     e.preventDefault();
   }
+  if (state.gameOver) {
+    if (key === 'r' || key === ' ') resetGame();
+    return;
+  }
   if (key === ' ') {
     fireArrow(ranger.angle);
   }
@@ -529,6 +635,10 @@ window.addEventListener('keydown', (e) => {
 
 canvas.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
+  if (state.gameOver) {
+    resetGame();
+    return;
+  }
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left;
   const my = e.clientY - rect.top;
@@ -554,6 +664,8 @@ function lerpAngle(current, target, factor) {
 }
 
 function update(dt) {
+  if (state.gameOver) return;
+
   let ix = 0;
   let iy = 0;
 
@@ -606,6 +718,8 @@ function update(dt) {
   // Cooldowns & feedback timers
   if (state.fireCooldown > 0) state.fireCooldown -= dt;
   if (state.emptyFlash > 0) state.emptyFlash -= dt;
+  if (state.invulnTimer > 0) state.invulnTimer -= dt;
+  if (waves.bannerTimer > 0) waves.bannerTimer -= dt;
 
   // Reload timer update
   if (ammo.reloading) {
@@ -615,13 +729,48 @@ function update(dt) {
     }
   }
 
-  // Update arrows in flight
+  // Wave spawning logic
+  if (waves.toSpawn > 0) {
+    waves.spawnTimer -= dt;
+    if (waves.spawnTimer <= 0) {
+      spawnEnemy();
+      waves.toSpawn -= 1;
+      waves.spawnTimer = waves.spawnInterval;
+    }
+  } else if (waves.enemies.length === 0) {
+    waves.betweenTimer += dt;
+    if (waves.betweenTimer >= 2.0) {
+      // Bonus arrow bundle between waves
+      if (ammo.pickups.length < ammo.maxPickups) spawnPickup();
+      startWave(waves.current + 1);
+    }
+  }
+
+  // Update arrows in flight & check hits against enemies
   for (let i = ammo.arrows.length - 1; i >= 0; i--) {
     const arrow = ammo.arrows[i];
     arrow.x += arrow.vx * dt;
     arrow.y += arrow.vy * dt;
 
+    let hit = false;
+    for (let j = waves.enemies.length - 1; j >= 0; j--) {
+      const e = waves.enemies[j];
+      const dist = Math.hypot(arrow.x - e.x, arrow.y - e.y);
+      if (dist < e.radius + 5) {
+        hit = true;
+        e.hp -= 1;
+        e.hitFlash = 0.14;
+        if (e.hp <= 0) {
+          state.score += e.points;
+          waves.effects.push({ x: e.x, y: e.y, r: e.radius * 0.5, alpha: 0.9, maxR: e.radius + 16 });
+          waves.enemies.splice(j, 1);
+        }
+        break;
+      }
+    }
+
     if (
+      hit ||
       arrow.x < BORDER_MARGIN ||
       arrow.x > state.width - BORDER_MARGIN ||
       arrow.y < BORDER_MARGIN ||
@@ -629,6 +778,35 @@ function update(dt) {
     ) {
       ammo.arrows.splice(i, 1);
     }
+  }
+
+  // Update enemies chasing the ranger
+  for (let i = waves.enemies.length - 1; i >= 0; i--) {
+    const e = waves.enemies[i];
+    const dx = ranger.x - e.x;
+    const dy = ranger.y - e.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    e.angle = Math.atan2(dy, dx);
+    e.x += (dx / dist) * e.speed * dt;
+    e.y += (dy / dist) * e.speed * dt;
+    if (e.hitFlash > 0) e.hitFlash -= dt;
+
+    if (dist < ranger.radius + e.radius - 2 && state.invulnTimer <= 0) {
+      ranger.hp -= 1;
+      state.invulnTimer = 1.2;
+      waves.effects.push({ x: ranger.x, y: ranger.y, r: 8, alpha: 0.9, maxR: 34 });
+      if (ranger.hp <= 0) {
+        state.gameOver = true;
+      }
+    }
+  }
+
+  // Update ink-burst effects
+  for (let i = waves.effects.length - 1; i >= 0; i--) {
+    const fx = waves.effects[i];
+    fx.r += (fx.maxR - fx.r) * Math.min(1, dt * 10);
+    fx.alpha -= dt * 2.2;
+    if (fx.alpha <= 0) waves.effects.splice(i, 1);
   }
 
   // Update pickups & check ranger collection
@@ -924,13 +1102,186 @@ function drawAmmoHUD() {
   ctx.restore();
 }
 
+function drawEnemies() {
+  waves.enemies.forEach((e) => {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(45, 28, 16, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(0, 5, e.radius, e.radius * 0.65, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.rotate(e.angle);
+
+    // Body
+    ctx.fillStyle = e.hitFlash > 0 ? '#efe3c6' : e.color;
+    ctx.strokeStyle = '#1f150c';
+    ctx.lineWidth = e.type === 'raider' ? 2.4 : 1.6;
+    ctx.beginPath();
+    if (e.type === 'wraith') {
+      ctx.moveTo(e.radius + 4, 0);
+      ctx.lineTo(-e.radius, -e.radius * 0.8);
+      ctx.lineTo(-e.radius * 0.4, 0);
+      ctx.lineTo(-e.radius, e.radius * 0.8);
+      ctx.closePath();
+    } else {
+      ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    // Brass shield rim on armored raiders
+    if (e.type === 'raider') {
+      ctx.strokeStyle = '#b98f46';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, e.radius * 0.62, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.stroke();
+    }
+
+    // Glowing ink eyes pointing toward ranger
+    ctx.fillStyle = e.type === 'wraith' ? '#b8ece6' : '#e0c080';
+    ctx.beginPath();
+    ctx.arc(e.radius * 0.35, -3.2, 2, 0, Math.PI * 2);
+    ctx.arc(e.radius * 0.35, 3.2, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Small HP pips for multi-HP enemies
+    if (e.maxHp > 1) {
+      for (let i = 0; i < e.maxHp; i++) {
+        const px = e.x - ((e.maxHp - 1) * 8) / 2 + i * 8;
+        const py = e.y - e.radius - 8;
+        ctx.fillStyle = i < e.hp ? '#8b2e24' : 'rgba(59, 41, 24, 0.25)';
+        ctx.beginPath();
+        ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  });
+}
+
+function drawEffects() {
+  waves.effects.forEach((fx) => {
+    ctx.save();
+    ctx.strokeStyle = `rgba(139, 46, 36, ${Math.max(0, fx.alpha)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(fx.x, fx.y, fx.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawWaveHUD() {
+  const w = 178;
+  const h = 64;
+  const x = state.width - BORDER_MARGIN - w - 18;
+  const y = BORDER_MARGIN + 18;
+  const remaining = waves.enemies.length + waves.toSpawn;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(239, 227, 198, 0.9)';
+  ctx.strokeStyle = 'rgba(59, 41, 24, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeRect(x, y, w, h);
+
+  ctx.font = 'bold 12px Georgia, serif';
+  ctx.fillStyle = '#3b2918';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`WAVE ${waves.current}`, x + 10, y + 8);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#8b2e24';
+  ctx.fillText(`FOES ${remaining}`, x + w - 10, y + 8);
+
+  ctx.textAlign = 'left';
+  ctx.font = '12px Georgia, serif';
+  ctx.fillStyle = '#3b2918';
+  ctx.fillText(`SCORE ${state.score}`, x + 10, y + 28);
+
+  // HP seals
+  ctx.textAlign = 'right';
+  for (let i = 0; i < ranger.maxHp; i++) {
+    ctx.fillStyle = i < ranger.hp ? '#8b2e24' : 'rgba(139, 46, 36, 0.2)';
+    ctx.beginPath();
+    ctx.arc(x + w - 16 - i * 16, y + 48, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 11px Georgia, serif';
+  ctx.fillStyle = '#3b2918';
+  ctx.fillText('HEALTH', x + 10, y + 43);
+
+  ctx.restore();
+
+  // Centered wave banner
+  if (waves.bannerTimer > 0 && !state.gameOver) {
+    const alpha = Math.min(1, waves.bannerTimer * 1.4);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 28px Georgia, serif';
+    ctx.fillStyle = '#3b2918';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— WAVE ${waves.current} —`, state.width * 0.5, state.height * 0.3);
+    ctx.restore();
+  }
+
+  // Game Over overlay
+  if (state.gameOver) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(43, 33, 22, 0.52)';
+    ctx.fillRect(0, 0, state.width, state.height);
+
+    const ow = 300;
+    const oh = 150;
+    const ox = state.width * 0.5 - ow / 2;
+    const oy = state.height * 0.5 - oh / 2;
+    ctx.fillStyle = '#efe3c6';
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(ox, oy, ow, oh);
+    ctx.strokeRect(ox, oy, ow, oh);
+    ctx.strokeRect(ox + 6, oy + 6, ow - 12, oh - 12);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#8b2e24';
+    ctx.font = 'bold 24px Georgia, serif';
+    ctx.fillText('VOYAGE LOST', state.width * 0.5, oy + 46);
+
+    ctx.fillStyle = '#3b2918';
+    ctx.font = '15px Georgia, serif';
+    ctx.fillText(`Wave ${waves.current}  •  Score ${state.score}`, state.width * 0.5, oy + 82);
+
+    ctx.font = 'italic 13px Georgia, serif';
+    ctx.fillStyle = 'rgba(59, 41, 24, 0.85)';
+    ctx.fillText('Click or press R to chart again', state.width * 0.5, oy + 116);
+    ctx.restore();
+  }
+}
+
 function draw() {
   ctx.clearRect(0, 0, state.width, state.height);
   ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
   drawPickups();
+  drawEffects();
   drawArrows();
-  drawRanger();
+  drawEnemies();
+  if (state.invulnTimer <= 0 || Math.floor(state.invulnTimer * 12) % 2 === 0) {
+    drawRanger();
+  }
   drawAmmoHUD();
+  drawWaveHUD();
 }
 
 function gameLoop(timestamp) {
