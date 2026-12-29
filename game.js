@@ -18,6 +18,10 @@ const state = {
   emptyFlash: 0,
   pickupSpawnTimer: 0,
   score: 0,
+  wavesCompleted: 0,
+  waveDamageTaken: false,
+  highScore: Number(localStorage.getItem('chartRangerHighScore')) || 0,
+  bestWave: Number(localStorage.getItem('chartRangerBestWave')) || 0,
   combo: 0,
   bestCombo: 0,
   shakeTimer: 0,
@@ -464,6 +468,7 @@ function startWave(waveNum) {
   waves.spawnTimer = 0.6;
   waves.betweenTimer = 0;
   waves.bannerTimer = 2.0;
+  state.waveDamageTaken = false;
 }
 
 function spawnEnemy() {
@@ -524,6 +529,8 @@ function spawnEnemy() {
 
 function resetGame() {
   state.score = 0;
+  state.wavesCompleted = 0;
+  state.waveDamageTaken = false;
   state.combo = 0;
   state.bestCombo = 0;
   state.shakeTimer = 0;
@@ -781,12 +788,27 @@ function update(dt) {
     }
   } else if (waves.enemies.length === 0) {
     if (waves.betweenTimer === 0) {
-      const waveBonus = 50 * waves.current;
+      state.wavesCompleted += 1;
+      const baseBonus = 100 * waves.current;
+      const cleanBonus = state.waveDamageTaken ? 0 : 50;
+      const waveBonus = baseBonus + cleanBonus;
       state.score += waveBonus;
+
+      if (state.score > state.highScore) {
+        state.highScore = state.score;
+        localStorage.setItem('chartRangerHighScore', String(state.highScore));
+      }
+      if (state.wavesCompleted > state.bestWave) {
+        state.bestWave = state.wavesCompleted;
+        localStorage.setItem('chartRangerBestWave', String(state.bestWave));
+      }
+
       waves.popups.push({
         x: state.width * 0.5,
         y: state.height * 0.42,
-        text: `Wave Cleared! +${waveBonus}`,
+        text: cleanBonus > 0
+          ? `Wave ${waves.current} Cleared! +${baseBonus} (Clean +${cleanBonus})`
+          : `Wave ${waves.current} Cleared! +${baseBonus}`,
         color: '#2f5d3a',
         alpha: 1,
         vy: -24,
@@ -975,6 +997,7 @@ function update(dt) {
 
     if (checkCircleCollision(ranger, e, -2) && state.invulnTimer <= 0) {
       ranger.hp -= 1;
+      state.waveDamageTaken = true;
       state.combo = 0;
       state.invulnTimer = 1.2;
       state.shakeTimer = 0.22;
@@ -991,6 +1014,10 @@ function update(dt) {
         }
       });
       if (ranger.hp <= 0) {
+        if (state.score > state.highScore) {
+          state.highScore = state.score;
+          localStorage.setItem('chartRangerHighScore', String(state.highScore));
+        }
         state.gameOver = true;
       }
     }
@@ -1428,8 +1455,8 @@ function drawEffects() {
 }
 
 function drawWaveHUD() {
-  const w = 178;
-  const h = 64;
+  const w = 188;
+  const h = 82;
   const x = state.width - BORDER_MARGIN - w - 18;
   const y = BORDER_MARGIN + 18;
   const remaining = waves.enemies.length + waves.toSpawn;
@@ -1454,14 +1481,24 @@ function drawWaveHUD() {
   ctx.textAlign = 'left';
   ctx.font = '12px Georgia, serif';
   ctx.fillStyle = '#3b2918';
-  ctx.fillText(`SCORE ${state.score}`, x + 10, y + 28);
+  ctx.fillText(`SCORE ${state.score}`, x + 10, y + 27);
+
+  ctx.textAlign = 'right';
+  ctx.font = '11px Georgia, serif';
+  ctx.fillStyle = 'rgba(59, 41, 24, 0.78)';
+  ctx.fillText(`BEST ${state.highScore}`, x + w - 10, y + 28);
+
+  ctx.textAlign = 'left';
+  ctx.font = '11px Georgia, serif';
+  ctx.fillStyle = '#2f5d3a';
+  ctx.fillText(`CLEARED ${state.wavesCompleted}`, x + 10, y + 45);
 
   // HP seals
   ctx.textAlign = 'right';
   for (let i = 0; i < ranger.maxHp; i++) {
     ctx.fillStyle = i < ranger.hp ? '#8b2e24' : 'rgba(139, 46, 36, 0.2)';
     ctx.beginPath();
-    ctx.arc(x + w - 16 - i * 16, y + 48, 5, 0, Math.PI * 2);
+    ctx.arc(x + w - 16 - i * 16, y + 66, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#3b2918';
     ctx.lineWidth = 1;
@@ -1470,7 +1507,7 @@ function drawWaveHUD() {
   ctx.textAlign = 'left';
   ctx.font = 'bold 11px Georgia, serif';
   ctx.fillStyle = '#3b2918';
-  ctx.fillText('HEALTH', x + 10, y + 43);
+  ctx.fillText('HEALTH', x + 10, y + 61);
 
   ctx.restore();
 
@@ -1512,11 +1549,15 @@ function drawWaveHUD() {
 
     ctx.fillStyle = '#3b2918';
     ctx.font = '15px Georgia, serif';
-    ctx.fillText(`Wave ${waves.current}  •  Score ${state.score}`, state.width * 0.5, oy + 82);
+    ctx.fillText(`Cleared ${state.wavesCompleted}  •  Score ${state.score}`, state.width * 0.5, oy + 78);
+
+    ctx.fillStyle = '#2f5d3a';
+    ctx.font = '13px Georgia, serif';
+    ctx.fillText(`Best: ${state.highScore} (Waves: ${state.bestWave})`, state.width * 0.5, oy + 100);
 
     ctx.font = 'italic 13px Georgia, serif';
     ctx.fillStyle = 'rgba(59, 41, 24, 0.85)';
-    ctx.fillText('Click or press R to chart again', state.width * 0.5, oy + 116);
+    ctx.fillText('Click or press R to chart again', state.width * 0.5, oy + 126);
     ctx.restore();
   }
 }
