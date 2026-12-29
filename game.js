@@ -43,6 +43,8 @@ const waves = {
   spawnInterval: 1.2,
   betweenTimer: 0,
   bannerTimer: 0,
+  timeLeft: 0,
+  timeLimit: 45,
 };
 
 // Dynamic arena geometry (reef obstacles that change with each wave)
@@ -540,6 +542,9 @@ function startWave(waveNum) {
   waves.spawnTimer = 0.6;
   waves.betweenTimer = 0;
   waves.bannerTimer = 2.2;
+  const baseTime = Math.max(20, 45 - (waveNum - 1) * 3);
+  waves.timeLimit = state.lowHazard ? baseTime + 10 : baseTime;
+  waves.timeLeft = waves.timeLimit;
   state.waveDamageTaken = false;
   buildStageLayout(waveNum);
 }
@@ -865,6 +870,36 @@ function update(dt) {
 
   // Wave spawning logic (only runs after challenge begins)
   if (state.started) {
+    // Countdown timer during active wave combat
+    if (waves.toSpawn > 0 || waves.enemies.length > 0) {
+      waves.timeLeft -= dt;
+      if (waves.timeLeft <= 0) {
+        waves.timeLeft = 0;
+        ranger.hp -= 1;
+        state.waveDamageTaken = true;
+        state.shakeTimer = 0.25;
+        state.shakeIntensity = 7;
+        if (ranger.hp <= 0) {
+          if (state.score > state.highScore) {
+            state.highScore = state.score;
+            localStorage.setItem('chartRangerHighScore', String(state.highScore));
+          }
+          state.gameOver = true;
+        } else {
+          // Grant brief extension after timeout penalty
+          waves.timeLeft = 12;
+          waves.popups.push({
+            x: state.width * 0.5,
+            y: state.height * 0.36,
+            text: "Time's Up! -1 Health (+12s)",
+            color: '#8b2e24',
+            alpha: 1,
+            vy: -22,
+          });
+        }
+      }
+    }
+
     if (waves.toSpawn > 0) {
       waves.spawnTimer -= dt;
       if (waves.spawnTimer <= 0) {
@@ -877,7 +912,8 @@ function update(dt) {
         state.wavesCompleted += 1;
         const baseBonus = 100 * waves.current;
         const cleanBonus = state.waveDamageTaken ? 0 : 50;
-        const waveBonus = baseBonus + cleanBonus;
+        const timeBonus = Math.floor(waves.timeLeft) * 5;
+        const waveBonus = baseBonus + cleanBonus + timeBonus;
         state.score += waveBonus;
 
         if (state.score > state.highScore) {
@@ -1747,6 +1783,25 @@ function draw() {
     state.width * 0.5,
     badgeY + badgeH / 2
   );
+
+  // Wave countdown timer displayed under the mode badge once started
+  if (state.started && !state.gameOver) {
+    const secs = Math.max(0, Math.ceil(waves.timeLeft));
+    const urgent = secs <= 10;
+    const tw = 112;
+    const th = 28;
+    const tx = state.width * 0.5 - tw / 2;
+    const ty = badgeY + badgeH + 6;
+    ctx.fillStyle = urgent ? 'rgba(232, 188, 178, 0.94)' : 'rgba(239, 227, 198, 0.9)';
+    ctx.strokeStyle = urgent ? '#8b2e24' : 'rgba(59, 41, 24, 0.78)';
+    ctx.lineWidth = urgent ? 2 : 1.4;
+    ctx.fillRect(tx, ty, tw, th);
+    ctx.strokeRect(tx, ty, tw, th);
+
+    ctx.font = 'bold 14px Georgia, serif';
+    ctx.fillStyle = urgent ? '#8b2e24' : '#3b2918';
+    ctx.fillText(`TIME  ${String(secs).padStart(2, '0')}s`, state.width * 0.5, ty + th / 2);
+  }
 
   if (!state.started && !state.gameOver) {
     const pw = 300;
