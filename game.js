@@ -483,14 +483,16 @@ function spawnEnemy() {
   const w = waves.current;
   const roll = Math.random();
   let type = 'scout';
-  if (w >= 3 && roll > 0.72) type = 'wraith';
-  else if (w >= 2 && roll > 0.45) type = 'raider';
+  if (w >= 3 && roll > 0.74) type = 'wraith';
+  else if (w >= 2 && roll > 0.56) type = 'skirmisher';
+  else if (w >= 2 && roll > 0.34) type = 'raider';
 
   const speedScale = 1 + (w - 1) * 0.08;
   const specs = {
-    scout: { radius: 13, hp: 1, speed: 88 * speedScale, color: '#6b3e26', points: 10 },
+    scout: { radius: 13, hp: 1, speed: 92 * speedScale, color: '#6b3e26', points: 10 },
     raider: { radius: 17, hp: 2, speed: 62 * speedScale, color: '#3b3532', points: 25 },
     wraith: { radius: 12, hp: 1, speed: 122 * speedScale, color: '#2b5559', points: 20 },
+    skirmisher: { radius: 13, hp: 1, speed: 108 * speedScale, color: '#5c3b5c', points: 20 },
   };
   const s = specs[type];
 
@@ -506,6 +508,8 @@ function spawnEnemy() {
     points: s.points,
     angle: 0,
     hitFlash: 0,
+    phase: Math.random() * Math.PI * 2,
+    orbitDir: Math.random() < 0.5 ? 1 : -1,
   });
 }
 
@@ -780,15 +784,51 @@ function update(dt) {
     }
   }
 
-  // Update enemies chasing the ranger
+  // Update enemies with distinct movement patterns
   for (let i = waves.enemies.length - 1; i >= 0; i--) {
     const e = waves.enemies[i];
     const dx = ranger.x - e.x;
     const dy = ranger.y - e.y;
     const dist = Math.hypot(dx, dy) || 1;
+    const nx = dx / dist;
+    const ny = dy / dist;
+
+    e.phase += dt * 4.5;
     e.angle = Math.atan2(dy, dx);
-    e.x += (dx / dist) * e.speed * dt;
-    e.y += (dy / dist) * e.speed * dt;
+
+    let mx = nx;
+    let my = ny;
+
+    if (e.type === 'wraith') {
+      // Sine-wave weaving while advancing
+      const wave = Math.sin(e.phase) * 0.75;
+      mx = nx - ny * wave;
+      my = ny + nx * wave;
+      const ml = Math.hypot(mx, my) || 1;
+      mx /= ml;
+      my /= ml;
+    } else if (e.type === 'skirmisher' && dist < 170) {
+      // Circle/orbit around the ranger at mid-range
+      const orbitX = -ny * e.orbitDir;
+      const orbitY = nx * e.orbitDir;
+      mx = orbitX * 0.85 + nx * 0.15;
+      my = orbitY * 0.85 + ny * 0.15;
+      const ml = Math.hypot(mx, my) || 1;
+      mx /= ml;
+      my /= ml;
+    }
+
+    e.x += mx * e.speed * dt;
+    e.y += my * e.speed * dt;
+
+    // Keep enemies inside chart bounds
+    const minX = BORDER_MARGIN + e.radius;
+    const maxX = state.width - BORDER_MARGIN - e.radius;
+    const minY = BORDER_MARGIN + e.radius;
+    const maxY = state.height - BORDER_MARGIN - e.radius;
+    e.x = Math.max(minX, Math.min(maxX, e.x));
+    e.y = Math.max(minY, Math.min(maxY, e.y));
+
     if (e.hitFlash > 0) e.hitFlash -= dt;
 
     if (dist < ranger.radius + e.radius - 2 && state.invulnTimer <= 0) {
@@ -1121,10 +1161,18 @@ function drawEnemies() {
     ctx.lineWidth = e.type === 'raider' ? 2.4 : 1.6;
     ctx.beginPath();
     if (e.type === 'wraith') {
+      const flutter = Math.sin(e.phase * 2) * 3;
       ctx.moveTo(e.radius + 4, 0);
-      ctx.lineTo(-e.radius, -e.radius * 0.8);
-      ctx.lineTo(-e.radius * 0.4, 0);
-      ctx.lineTo(-e.radius, e.radius * 0.8);
+      ctx.lineTo(-e.radius, -e.radius * 0.8 + flutter);
+      ctx.lineTo(-e.radius * 0.35, 0);
+      ctx.lineTo(-e.radius, e.radius * 0.8 + flutter);
+      ctx.closePath();
+    } else if (e.type === 'skirmisher') {
+      // Diamond-cloaked orbiting skirmisher
+      ctx.moveTo(e.radius + 3, 0);
+      ctx.lineTo(0, -e.radius * 0.9);
+      ctx.lineTo(-e.radius, 0);
+      ctx.lineTo(0, e.radius * 0.9);
       ctx.closePath();
     } else {
       ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
@@ -1135,10 +1183,18 @@ function drawEnemies() {
     // Brass shield rim on armored raiders
     if (e.type === 'raider') {
       ctx.strokeStyle = '#b98f46';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(0, 0, e.radius * 0.62, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.arc(0, 0, e.radius * 0.68, -Math.PI * 0.45, Math.PI * 0.45);
       ctx.stroke();
+    }
+
+    // Small glowing lantern dot on skirmishers
+    if (e.type === 'skirmisher') {
+      ctx.fillStyle = '#e6c86e';
+      ctx.beginPath();
+      ctx.arc(e.radius * 0.65, 0, 2.8, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Glowing ink eyes pointing toward ranger
