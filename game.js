@@ -16,13 +16,20 @@ const state = {
   keys: new Set(),
 };
 
-// Player entity (small brass/ink vessel marker)
-const player = {
+// Ranger character entity
+const ranger = {
   x: 0,
   y: 0,
-  radius: 10,
+  vx: 0,
+  vy: 0,
+  radius: 16,
   angle: -Math.PI / 2,
-  speed: 220,
+  maxSpeed: 240,
+  acceleration: 1600,
+  friction: 1400,
+  turnSpeed: 12,
+  moving: false,
+  walkPhase: 0,
 };
 
 // Deterministic pseudo-random helper so the chart stays consistent on resize
@@ -399,75 +406,193 @@ function resize() {
   canvas.height = Math.max(1, Math.floor(state.height * state.dpr));
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 
-  // Keep player centered on first load, clamped on subsequent resizes
-  if (player.x === 0 && player.y === 0) {
-    player.x = rect.width ? state.width * 0.5 : state.width * 0.5;
-    player.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
+  // Keep ranger centered below the compass rose on first load, clamped on subsequent resizes
+  if (ranger.x === 0 && ranger.y === 0) {
+    ranger.x = state.width * 0.5;
+    ranger.y = state.height * 0.5 + Math.min(state.width, state.height) * 0.2;
   } else {
-    clampPlayer();
+    clampRanger();
   }
 
   renderChart();
 }
 
-function clampPlayer() {
-  const minX = BORDER_MARGIN + player.radius;
-  const maxX = state.width - BORDER_MARGIN - player.radius;
-  const minY = BORDER_MARGIN + player.radius;
-  const maxY = state.height - BORDER_MARGIN - player.radius;
-  player.x = Math.max(minX, Math.min(maxX, player.x));
-  player.y = Math.max(minY, Math.min(maxY, player.y));
+function clampRanger() {
+  const minX = BORDER_MARGIN + ranger.radius;
+  const maxX = state.width - BORDER_MARGIN - ranger.radius;
+  const minY = BORDER_MARGIN + ranger.radius;
+  const maxY = state.height - BORDER_MARGIN - ranger.radius;
+  ranger.x = Math.max(minX, Math.min(maxX, ranger.x));
+  ranger.y = Math.max(minY, Math.min(maxY, ranger.y));
 }
 
 // Input listeners
 window.addEventListener('keydown', (e) => {
-  state.keys.add(e.key.toLowerCase());
+  const key = e.key.toLowerCase();
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
+    e.preventDefault();
+  }
+  state.keys.add(key);
 });
 
 window.addEventListener('keyup', (e) => {
   state.keys.delete(e.key.toLowerCase());
 });
 
+window.addEventListener('blur', () => {
+  state.keys.clear();
+});
+
 window.addEventListener('resize', resize);
 
+function lerpAngle(current, target, factor) {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * Math.min(1, factor);
+}
+
 function update(dt) {
-  let dx = 0;
-  let dy = 0;
+  let ix = 0;
+  let iy = 0;
 
-  if (state.keys.has('arrowleft') || state.keys.has('a')) dx -= 1;
-  if (state.keys.has('arrowright') || state.keys.has('d')) dx += 1;
-  if (state.keys.has('arrowup') || state.keys.has('w')) dy -= 1;
-  if (state.keys.has('arrowdown') || state.keys.has('s')) dy += 1;
+  if (state.keys.has('arrowleft') || state.keys.has('a')) ix -= 1;
+  if (state.keys.has('arrowright') || state.keys.has('d')) ix += 1;
+  if (state.keys.has('arrowup') || state.keys.has('w')) iy -= 1;
+  if (state.keys.has('arrowdown') || state.keys.has('s')) iy += 1;
 
-  if (dx !== 0 || dy !== 0) {
-    const length = Math.hypot(dx, dy);
-    dx /= length;
-    dy /= length;
-    player.angle = Math.atan2(dy, dx);
-    player.x += dx * player.speed * dt;
-    player.y += dy * player.speed * dt;
-    clampPlayer();
+  if (ix !== 0 || iy !== 0) {
+    // Normalize diagonal input
+    const len = Math.hypot(ix, iy);
+    ix /= len;
+    iy /= len;
+
+    // Smoothly accelerate toward input direction
+    ranger.vx += ix * ranger.acceleration * dt;
+    ranger.vy += iy * ranger.acceleration * dt;
+
+    // Cap to maxSpeed
+    const speed = Math.hypot(ranger.vx, ranger.vy);
+    if (speed > ranger.maxSpeed) {
+      ranger.vx = (ranger.vx / speed) * ranger.maxSpeed;
+      ranger.vy = (ranger.vy / speed) * ranger.maxSpeed;
+    }
+  } else {
+    // Apply friction to glide to a smooth stop
+    const speed = Math.hypot(ranger.vx, ranger.vy);
+    if (speed > 0) {
+      const drop = ranger.friction * dt;
+      const newSpeed = Math.max(0, speed - drop);
+      ranger.vx = (ranger.vx / speed) * newSpeed;
+      ranger.vy = (ranger.vy / speed) * newSpeed;
+    }
+  }
+
+  ranger.x += ranger.vx * dt;
+  ranger.y += ranger.vy * dt;
+  clampRanger();
+
+  const currentSpeed = Math.hypot(ranger.vx, ranger.vy);
+  if (currentSpeed > 6) {
+    const targetAngle = Math.atan2(ranger.vy, ranger.vx);
+    ranger.angle = lerpAngle(ranger.angle, targetAngle, ranger.turnSpeed * dt);
+    ranger.moving = true;
+    ranger.walkPhase += dt * (4 + (currentSpeed / ranger.maxSpeed) * 8);
+  } else {
+    ranger.moving = false;
   }
 }
 
-function drawPlayer() {
+function drawRanger() {
+  const bob = ranger.moving ? Math.sin(ranger.walkPhase) * 2.2 : 0;
+  const stride = ranger.moving ? Math.sin(ranger.walkPhase) * 5 : 0;
+
   ctx.save();
-  ctx.translate(player.x, player.y);
-  ctx.rotate(player.angle);
+  ctx.translate(ranger.x, ranger.y);
 
-  // Simple ink-and-crimson compass ship pointer
+  // Ground shadow
+  ctx.fillStyle = 'rgba(45, 28, 16, 0.28)';
   ctx.beginPath();
-  ctx.moveTo(player.radius + 3, 0);
-  ctx.lineTo(-player.radius, -player.radius * 0.65);
-  ctx.lineTo(-player.radius * 0.5, 0);
-  ctx.lineTo(-player.radius, player.radius * 0.65);
-  ctx.closePath();
-
-  ctx.fillStyle = '#8b2e24';
+  ctx.ellipse(0, 6, 13, 8, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.lineWidth = 1.5;
+
+  ctx.rotate(ranger.angle);
+
+  // Boots (alternating stride when walking)
+  ctx.fillStyle = '#4a2f1b';
   ctx.strokeStyle = '#2d1c10';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.ellipse(stride, -7, 5, 3.2, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.stroke();
+
+  ctx.beginPath();
+  ctx.ellipse(-stride, 7, 5, 3.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Quiver with feathered arrows on the back
+  ctx.save();
+  ctx.translate(-8, -6);
+  ctx.rotate(-0.45);
+  ctx.fillStyle = '#6e4726';
+  ctx.fillRect(-5, -3.5, 10, 7);
+  ctx.strokeRect(-5, -3.5, 10, 7);
+  // Arrow fletching
+  ctx.fillStyle = '#efe3c6';
+  ctx.fillRect(-7, -2.5, 3, 2);
+  ctx.fillRect(-7, 0.5, 3, 2);
+  ctx.restore();
+
+  // Curved wooden bow in front
+  ctx.save();
+  ctx.translate(10, 0);
+  ctx.strokeStyle = '#5c381e';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(-4, 0, 11, -Math.PI * 0.42, Math.PI * 0.42);
+  ctx.stroke();
+  // Bowstring
+  ctx.strokeStyle = 'rgba(239, 227, 198, 0.9)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-4 + Math.cos(-Math.PI * 0.42) * 11, Math.sin(-Math.PI * 0.42) * 11);
+  ctx.lineTo(-4 + Math.cos(Math.PI * 0.42) * 11, Math.sin(Math.PI * 0.42) * 11);
+  ctx.stroke();
+  ctx.restore();
+
+  // Flowing green ranger cloak / shoulders
+  ctx.fillStyle = '#2f5d3a';
+  ctx.strokeStyle = '#22170e';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.ellipse(-2 + bob * 0.25, 0, 11, 12.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hood
+  ctx.fillStyle = '#3c7348';
+  ctx.beginPath();
+  ctx.arc(1 + bob * 0.25, 0, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hood peak pointing forward
+  ctx.fillStyle = '#3c7348';
+  ctx.beginPath();
+  ctx.moveTo(6 + bob * 0.25, -4);
+  ctx.lineTo(12 + bob * 0.25, 0);
+  ctx.lineTo(6 + bob * 0.25, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Brass cloak clasp
+  ctx.fillStyle = '#d4a64a';
+  ctx.beginPath();
+  ctx.arc(5 + bob * 0.25, 0, 1.8, 0, Math.PI * 2);
+  ctx.fill();
 
   ctx.restore();
 }
@@ -475,7 +600,7 @@ function drawPlayer() {
 function draw() {
   ctx.clearRect(0, 0, state.width, state.height);
   ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
-  drawPlayer();
+  drawRanger();
 }
 
 function gameLoop(timestamp) {
