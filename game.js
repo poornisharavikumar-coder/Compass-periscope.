@@ -489,7 +489,7 @@ function selectLevel(levelNum) {
   }
   state.level = levelNum;
   state.lowHazard = levelNum === 1;
-  state.started = false;
+  state.started = true;
   resetGame();
 }
 
