@@ -499,6 +499,8 @@ function spawnEnemy() {
   waves.enemies.push({
     x,
     y,
+    vx: 0,
+    vy: 0,
     type,
     radius: s.radius,
     hp: s.hp,
@@ -510,6 +512,8 @@ function spawnEnemy() {
     hitFlash: 0,
     phase: Math.random() * Math.PI * 2,
     orbitDir: Math.random() < 0.5 ? 1 : -1,
+    actionTimer: 1.8 + Math.random() * 2.2,
+    dashTimer: 0,
   });
 }
 
@@ -784,7 +788,13 @@ function update(dt) {
     }
   }
 
-  // Update enemies with distinct movement patterns
+  // Update enemies with dynamic steering, separation, and flanking across the arena
+  const steerLerp = Math.min(1, dt * 6);
+  const minX = BORDER_MARGIN + 18;
+  const maxX = state.width - BORDER_MARGIN - 18;
+  const minY = BORDER_MARGIN + 18;
+  const maxY = state.height - BORDER_MARGIN - 18;
+
   for (let i = waves.enemies.length - 1; i >= 0; i--) {
     const e = waves.enemies[i];
     const dx = ranger.x - e.x;
@@ -794,40 +804,90 @@ function update(dt) {
     const ny = dy / dist;
 
     e.phase += dt * 4.5;
-    e.angle = Math.atan2(dy, dx);
+    e.actionTimer -= dt;
+    if (e.dashTimer > 0) e.dashTimer -= dt;
 
     let mx = nx;
     let my = ny;
+    let targetSpeed = e.speed;
 
-    if (e.type === 'wraith') {
-      // Sine-wave weaving while advancing
-      const wave = Math.sin(e.phase) * 0.75;
+    if (e.type === 'scout') {
+      // Periodic lunge burst when at mid-range
+      if (e.actionTimer <= 0 && dist < 280 && dist > 90) {
+        e.dashTimer = 0.32;
+        e.actionTimer = 2.6 + Math.random() * 1.8;
+      }
+      if (e.dashTimer > 0) {
+        targetSpeed *= 1.85;
+      }
+    } else if (e.type === 'wraith') {
+      // Dynamic sine-wave weaving across the chart
+      const wave = Math.sin(e.phase * 1.15) * 0.9;
       mx = nx - ny * wave;
       my = ny + nx * wave;
-      const ml = Math.hypot(mx, my) || 1;
-      mx /= ml;
-      my /= ml;
-    } else if (e.type === 'skirmisher' && dist < 170) {
-      // Circle/orbit around the ranger at mid-range
-      const orbitX = -ny * e.orbitDir;
-      const orbitY = nx * e.orbitDir;
-      mx = orbitX * 0.85 + nx * 0.15;
-      my = orbitY * 0.85 + ny * 0.15;
-      const ml = Math.hypot(mx, my) || 1;
-      mx /= ml;
-      my /= ml;
+    } else if (e.type === 'skirmisher') {
+      // Orbit smoothly and periodically reverse direction
+      if (e.actionTimer <= 0) {
+        e.orbitDir *= -1;
+        e.actionTimer = 2.4 + Math.random() * 2.0;
+      }
+      if (dist < 210) {
+        const orbitX = -ny * e.orbitDir;
+        const orbitY = nx * e.orbitDir;
+        const radialBias = dist < 120 ? -0.25 : 0.22;
+        mx = orbitX * 0.9 + nx * radialBias;
+        my = orbitY * 0.9 + ny * radialBias;
+      }
     }
 
-    e.x += mx * e.speed * dt;
-    e.y += my * e.speed * dt;
+    // Soft enemy-to-enemy separation so foes fan out across the arena
+    let sepX = 0;
+    let sepY = 0;
+    for (let j = 0; j < waves.enemies.length; j++) {
+      if (i === j) continue;
+      const other = waves.enemies[j];
+      const ox = e.x - other.x;
+      const oy = e.y - other.y;
+      const odist = Math.hypot(ox, oy);
+      const minGap = e.radius + other.radius + 14;
+      if (odist > 0 && odist < minGap) {
+        const force = (minGap - odist) / minGap;
+        sepX += (ox / odist) * force * 1.3;
+        sepY += (oy / odist) * force * 1.3;
+      }
+    }
+
+    mx += sepX;
+    my += sepY;
+    const ml = Math.hypot(mx, my) || 1;
+    mx /= ml;
+    my /= ml;
+
+    // Smooth velocity steering
+    const targetVx = mx * targetSpeed;
+    const targetVy = my * targetSpeed;
+    e.vx += (targetVx - e.vx) * steerLerp;
+    e.vy += (targetVy - e.vy) * steerLerp;
+
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.angle = lerpAngle(e.angle, Math.atan2(e.vy, e.vx), dt * 10);
 
     // Keep enemies inside chart bounds
-    const minX = BORDER_MARGIN + e.radius;
-    const maxX = state.width - BORDER_MARGIN - e.radius;
-    const minY = BORDER_MARGIN + e.radius;
-    const maxY = state.height - BORDER_MARGIN - e.radius;
-    e.x = Math.max(minX, Math.min(maxX, e.x));
-    e.y = Math.max(minY, Math.min(maxY, e.y));
+    if (e.x < minX) {
+      e.x = minX;
+      e.vx = Math.abs(e.vx);
+    } else if (e.x > maxX) {
+      e.x = maxX;
+      e.vx = -Math.abs(e.vx);
+    }
+    if (e.y < minY) {
+      e.y = minY;
+      e.vy = Math.abs(e.vy);
+    } else if (e.y > maxY) {
+      e.y = maxY;
+      e.vy = -Math.abs(e.vy);
+    }
 
     if (e.hitFlash > 0) e.hitFlash -= dt;
 
