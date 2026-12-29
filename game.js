@@ -18,6 +18,10 @@ const state = {
   emptyFlash: 0,
   pickupSpawnTimer: 0,
   score: 0,
+  combo: 0,
+  bestCombo: 0,
+  shakeTimer: 0,
+  shakeIntensity: 0,
   gameOver: false,
   invulnTimer: 0,
 };
@@ -27,6 +31,7 @@ const waves = {
   current: 1,
   enemies: [],
   effects: [],
+  popups: [],
   toSpawn: 0,
   spawnTimer: 0,
   spawnInterval: 1.2,
@@ -519,6 +524,10 @@ function spawnEnemy() {
 
 function resetGame() {
   state.score = 0;
+  state.combo = 0;
+  state.bestCombo = 0;
+  state.shakeTimer = 0;
+  state.shakeIntensity = 0;
   state.gameOver = false;
   state.invulnTimer = 0;
   state.fireCooldown = 0;
@@ -539,6 +548,7 @@ function resetGame() {
 
   waves.enemies = [];
   waves.effects = [];
+  waves.popups = [];
 
   spawnInitialPickups();
   startWave(1);
@@ -727,6 +737,7 @@ function update(dt) {
   if (state.fireCooldown > 0) state.fireCooldown -= dt;
   if (state.emptyFlash > 0) state.emptyFlash -= dt;
   if (state.invulnTimer > 0) state.invulnTimer -= dt;
+  if (state.shakeTimer > 0) state.shakeTimer -= dt;
   if (waves.bannerTimer > 0) waves.bannerTimer -= dt;
 
   // Reload timer update
@@ -746,10 +757,21 @@ function update(dt) {
       waves.spawnTimer = waves.spawnInterval;
     }
   } else if (waves.enemies.length === 0) {
+    if (waves.betweenTimer === 0) {
+      const waveBonus = 50 * waves.current;
+      state.score += waveBonus;
+      waves.popups.push({
+        x: state.width * 0.5,
+        y: state.height * 0.42,
+        text: `Wave Cleared! +${waveBonus}`,
+        color: '#2f5d3a',
+        alpha: 1,
+        vy: -24,
+      });
+      if (ammo.pickups.length < ammo.maxPickups) spawnPickup();
+    }
     waves.betweenTimer += dt;
     if (waves.betweenTimer >= 2.0) {
-      // Bonus arrow bundle between waves
-      if (ammo.pickups.length < ammo.maxPickups) spawnPickup();
       startWave(waves.current + 1);
     }
   }
@@ -768,22 +790,58 @@ function update(dt) {
         hit = true;
         e.hp -= 1;
         e.hitFlash = 0.14;
+        e.dashTimer = 0;
+
+        // Knockback along arrow travel direction
+        const aSpeed = Math.hypot(arrow.vx, arrow.vy) || 1;
+        e.vx += (arrow.vx / aSpeed) * 180;
+        e.vy += (arrow.vy / aSpeed) * 180;
+
+        // Increment hit combo
+        state.combo += 1;
+        if (state.combo > state.bestCombo) state.bestCombo = state.combo;
+
         if (e.hp <= 0) {
-          state.score += e.points;
-          waves.effects.push({ x: e.x, y: e.y, r: e.radius * 0.5, alpha: 0.9, maxR: e.radius + 16 });
+          const mult = Math.min(4, 1 + Math.floor((state.combo - 1) / 3));
+          const pts = e.points * mult;
+          state.score += pts;
+          waves.effects.push({ x: e.x, y: e.y, r: e.radius * 0.5, alpha: 0.9, maxR: e.radius + 18 });
+          waves.popups.push({
+            x: e.x,
+            y: e.y - 10,
+            text: mult > 1 ? `+${pts} x${mult}` : `+${pts}`,
+            color: mult > 1 ? '#8b2e24' : '#3b2918',
+            alpha: 1,
+            vy: -36,
+          });
+          // Chance to drop a limited arrow bundle where enemy fell
+          if (ammo.pickups.length < ammo.maxPickups && Math.random() < 0.28) {
+            ammo.pickups.push({
+              x: e.x,
+              y: e.y,
+              amount: 2,
+              radius: 12,
+              pulse: 0,
+            });
+          }
           waves.enemies.splice(j, 1);
         }
         break;
       }
     }
 
-    if (
-      hit ||
+    const outOfBounds =
       arrow.x < BORDER_MARGIN ||
       arrow.x > state.width - BORDER_MARGIN ||
       arrow.y < BORDER_MARGIN ||
-      arrow.y > state.height - BORDER_MARGIN
-    ) {
+      arrow.y > state.height - BORDER_MARGIN;
+
+    if (outOfBounds && !hit) {
+      // Missing resets active combo streak
+      state.combo = 0;
+    }
+
+    if (hit || outOfBounds) {
       ammo.arrows.splice(i, 1);
     }
   }
@@ -893,12 +951,33 @@ function update(dt) {
 
     if (dist < ranger.radius + e.radius - 2 && state.invulnTimer <= 0) {
       ranger.hp -= 1;
+      state.combo = 0;
       state.invulnTimer = 1.2;
-      waves.effects.push({ x: ranger.x, y: ranger.y, r: 8, alpha: 0.9, maxR: 34 });
+      state.shakeTimer = 0.22;
+      state.shakeIntensity = 6;
+      waves.effects.push({ x: ranger.x, y: ranger.y, r: 8, alpha: 0.9, maxR: 38 });
+      // Push nearby enemies back slightly to give breathing room
+      waves.enemies.forEach((other) => {
+        const pdx = other.x - ranger.x;
+        const pdy = other.y - ranger.y;
+        const pdist = Math.hypot(pdx, pdy) || 1;
+        if (pdist < 110) {
+          other.vx += (pdx / pdist) * 260;
+          other.vy += (pdy / pdist) * 260;
+        }
+      });
       if (ranger.hp <= 0) {
         state.gameOver = true;
       }
     }
+  }
+
+  // Update floating score/status popups
+  for (let i = waves.popups.length - 1; i >= 0; i--) {
+    const p = waves.popups[i];
+    p.y += p.vy * dt;
+    p.alpha -= dt * 1.1;
+    if (p.alpha <= 0) waves.popups.splice(i, 1);
   }
 
   // Update ink-burst effects
@@ -1290,6 +1369,18 @@ function drawEffects() {
     ctx.stroke();
     ctx.restore();
   });
+
+  // Floating score & wave bonus popups
+  waves.popups.forEach((p) => {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.alpha);
+    ctx.font = 'bold 13px Georgia, serif';
+    ctx.fillStyle = p.color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.restore();
+  });
 }
 
 function drawWaveHUD() {
@@ -1388,6 +1479,13 @@ function drawWaveHUD() {
 
 function draw() {
   ctx.clearRect(0, 0, state.width, state.height);
+
+  ctx.save();
+  if (state.shakeTimer > 0) {
+    const sx = (Math.random() - 0.5) * 2 * state.shakeIntensity * (state.shakeTimer / 0.22);
+    const sy = (Math.random() - 0.5) * 2 * state.shakeIntensity * (state.shakeTimer / 0.22);
+    ctx.translate(sx, sy);
+  }
   ctx.drawImage(chartCanvas, 0, 0, state.width, state.height);
   drawPickups();
   drawEffects();
@@ -1396,6 +1494,8 @@ function draw() {
   if (state.invulnTimer <= 0 || Math.floor(state.invulnTimer * 12) % 2 === 0) {
     drawRanger();
   }
+  ctx.restore();
+
   drawAmmoHUD();
   drawWaveHUD();
 }
