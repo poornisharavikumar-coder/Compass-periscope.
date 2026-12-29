@@ -21,8 +21,13 @@ const state = {
 
 // Ammunition system state
 const ammo = {
-  current: 12,
-  max: 12,
+  current: 6,
+  max: 6,
+  reserve: 12,
+  maxReserve: 18,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 1.1,
   arrows: [],
   pickups: [],
   maxPickups: 3,
@@ -450,12 +455,36 @@ function spawnInitialPickups() {
   }
 }
 
+function startReload() {
+  if (ammo.reloading) return;
+  if (ammo.current >= ammo.max) return;
+  if (ammo.reserve <= 0) {
+    state.emptyFlash = 0.6;
+    return;
+  }
+  ammo.reloading = true;
+  ammo.reloadTimer = ammo.reloadDuration;
+}
+
+function finishReload() {
+  const needed = ammo.max - ammo.current;
+  const loaded = Math.min(needed, ammo.reserve);
+  ammo.current += loaded;
+  ammo.reserve -= loaded;
+  ammo.reloading = false;
+  ammo.reloadTimer = 0;
+}
+
 function fireArrow(targetAngle = ranger.angle) {
-  if (state.fireCooldown > 0) return;
+  if (state.fireCooldown > 0 || ammo.reloading) return;
 
   if (ammo.current <= 0) {
-    state.emptyFlash = 0.6;
-    state.fireCooldown = 0.25;
+    if (ammo.reserve > 0) {
+      startReload();
+    } else {
+      state.emptyFlash = 0.6;
+      state.fireCooldown = 0.25;
+    }
     return;
   }
 
@@ -491,6 +520,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (key === ' ') {
     fireArrow(ranger.angle);
+  }
+  if (key === 'r') {
+    startReload();
   }
   state.keys.add(key);
 });
@@ -575,6 +607,14 @@ function update(dt) {
   if (state.fireCooldown > 0) state.fireCooldown -= dt;
   if (state.emptyFlash > 0) state.emptyFlash -= dt;
 
+  // Reload timer update
+  if (ammo.reloading) {
+    ammo.reloadTimer -= dt;
+    if (ammo.reloadTimer <= 0) {
+      finishReload();
+    }
+  }
+
   // Update arrows in flight
   for (let i = ammo.arrows.length - 1; i >= 0; i--) {
     const arrow = ammo.arrows[i];
@@ -596,8 +636,8 @@ function update(dt) {
     const p = ammo.pickups[i];
     p.pulse += dt * 3;
     const dist = Math.hypot(ranger.x - p.x, ranger.y - p.y);
-    if (dist < ranger.radius + p.radius && ammo.current < ammo.max) {
-      ammo.current = Math.min(ammo.max, ammo.current + p.amount);
+    if (dist < ranger.radius + p.radius && ammo.reserve < ammo.maxReserve) {
+      ammo.reserve = Math.min(ammo.maxReserve, ammo.reserve + p.amount);
       ammo.pickups.splice(i, 1);
     }
   }
@@ -704,6 +744,24 @@ function drawRanger() {
   ctx.fill();
 
   ctx.restore();
+
+  // Reload progress bar beneath the ranger
+  if (ammo.reloading) {
+    const progress = 1 - Math.max(0, ammo.reloadTimer / ammo.reloadDuration);
+    const bw = 36;
+    const bh = 5;
+    const bx = ranger.x - bw / 2;
+    const by = ranger.y + ranger.radius + 10;
+    ctx.save();
+    ctx.fillStyle = 'rgba(239, 227, 198, 0.9)';
+    ctx.strokeStyle = '#3b2918';
+    ctx.lineWidth = 1;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#8b2e24';
+    ctx.fillRect(bx + 1, by + 1, (bw - 2) * progress, bh - 2);
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.restore();
+  }
 }
 
 function drawArrows() {
@@ -798,54 +856,70 @@ function drawPickups() {
 function drawAmmoHUD() {
   const x = BORDER_MARGIN + 18;
   const y = BORDER_MARGIN + 18;
-  const w = 178;
-  const h = 54;
+  const w = 192;
+  const h = ammo.reloading ? 66 : 56;
+  const totalEmpty = ammo.current === 0 && ammo.reserve === 0;
 
   ctx.save();
   // Parchment card
   ctx.fillStyle = state.emptyFlash > 0 ? 'rgba(232, 188, 178, 0.94)' : 'rgba(239, 227, 198, 0.9)';
-  ctx.strokeStyle = state.emptyFlash > 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.8)';
+  ctx.strokeStyle = state.emptyFlash > 0 || totalEmpty ? '#8b2e24' : 'rgba(59, 41, 24, 0.8)';
   ctx.lineWidth = 1.5;
   ctx.fillRect(x, y, w, h);
   ctx.strokeRect(x, y, w, h);
 
-  // Header & count
+  // Header & loaded / reserve counts
   ctx.font = 'bold 12px Georgia, serif';
-  ctx.fillStyle = ammo.current === 0 ? '#8b2e24' : '#3b2918';
+  ctx.fillStyle = totalEmpty ? '#8b2e24' : '#3b2918';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText(`QUIVER  ${ammo.current} / ${ammo.max}`, x + 10, y + 8);
+  ctx.fillText(`QUIVER ${ammo.current}/${ammo.max}`, x + 10, y + 8);
+
+  ctx.font = 'bold 11px Georgia, serif';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = ammo.reserve === 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.8)';
+  ctx.fillText(`RES ${ammo.reserve}`, x + w - 10, y + 9);
 
   // Individual arrow slots
-  const slotX = x + 11;
+  const slotX = x + 14;
   const slotY = y + 32;
-  const gap = 13.5;
+  const gap = 16;
   for (let i = 0; i < ammo.max; i++) {
     const filled = i < ammo.current;
     ctx.strokeStyle = filled ? '#4a2f1b' : 'rgba(74, 47, 27, 0.25)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(slotX + i * gap, slotY + 12);
+    ctx.moveTo(slotX + i * gap, slotY + 13);
     ctx.lineTo(slotX + i * gap, slotY - 2);
     ctx.stroke();
 
     ctx.fillStyle = filled ? '#8b2e24' : 'rgba(139, 46, 36, 0.18)';
     ctx.beginPath();
     ctx.moveTo(slotX + i * gap, slotY - 5);
-    ctx.lineTo(slotX + i * gap - 3, slotY);
-    ctx.lineTo(slotX + i * gap + 3, slotY);
+    ctx.lineTo(slotX + i * gap - 3.2, slotY);
+    ctx.lineTo(slotX + i * gap + 3.2, slotY);
     ctx.closePath();
     ctx.fill();
   }
 
-  // Controls hint below card
+  // Reload progress bar inside HUD card
+  if (ammo.reloading) {
+    const progress = 1 - Math.max(0, ammo.reloadTimer / ammo.reloadDuration);
+    ctx.fillStyle = 'rgba(74, 47, 27, 0.2)';
+    ctx.fillRect(x + 10, y + 52, w - 20, 6);
+    ctx.fillStyle = '#8b2e24';
+    ctx.fillRect(x + 10, y + 52, (w - 20) * progress, 6);
+  }
+
+  // Dynamic controls / status hint below card
+  ctx.textAlign = 'left';
   ctx.font = 'italic 11px Georgia, serif';
-  ctx.fillStyle = ammo.current === 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.78)';
-  ctx.fillText(
-    ammo.current === 0 ? 'Out of arrows! Gather a bundle.' : 'Space / Click to shoot',
-    x + 2,
-    y + h + 6
-  );
+  ctx.fillStyle = totalEmpty || ammo.current === 0 ? '#8b2e24' : 'rgba(59, 41, 24, 0.78)';
+  let hint = 'Space / Click: Shoot • R: Reload';
+  if (ammo.reloading) hint = 'Reloading quiver…';
+  else if (totalEmpty) hint = 'Out of arrows! Gather a bundle.';
+  else if (ammo.current === 0) hint = 'Empty! Press R to reload.';
+  ctx.fillText(hint, x + 2, y + h + 6);
 
   ctx.restore();
 }
