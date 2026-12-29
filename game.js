@@ -41,6 +41,7 @@ const waves = {
   current: 1,
   enemies: [],
   effects: [],
+  particles: [],
   popups: [],
   toSpawn: 0,
   spawnTimer: 0,
@@ -716,6 +717,23 @@ function finishReload() {
   ammo.reloadTimer = 0;
 }
 
+function spawnParticles(x, y, color, count = 6, speed = 90) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = speed * (0.4 + Math.random() * 0.8);
+    waves.particles.push({
+      x,
+      y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      size: 1.8 + Math.random() * 2.4,
+      color,
+      alpha: 0.9,
+      life: 0.3 + Math.random() * 0.25,
+    });
+  }
+}
+
 function fireArrow(targetAngle = ranger.angle) {
   if (state.fireCooldown > 0 || ammo.reloading) return;
 
@@ -733,10 +751,14 @@ function fireArrow(targetAngle = ranger.angle) {
   state.fireCooldown = 0.22;
   ranger.angle = targetAngle;
 
+  const sx = ranger.x + Math.cos(targetAngle) * (ranger.radius + 4);
+  const sy = ranger.y + Math.sin(targetAngle) * (ranger.radius + 4);
+  spawnParticles(sx, sy, '#8b6a42', 4, 65);
+
   const speed = 560;
   ammo.arrows.push({
-    x: ranger.x + Math.cos(targetAngle) * (ranger.radius + 4),
-    y: ranger.y + Math.sin(targetAngle) * (ranger.radius + 4),
+    x: sx,
+    y: sy,
     vx: Math.cos(targetAngle) * speed,
     vy: Math.sin(targetAngle) * speed,
     angle: targetAngle,
@@ -1043,6 +1065,7 @@ function update(dt) {
           const pts = e.points * mult;
           state.score += pts;
           waves.effects.push({ x: e.x, y: e.y, r: e.radius * 0.5, alpha: 0.9, maxR: e.radius + 18 });
+          spawnParticles(e.x, e.y, e.color, 9, 130);
           waves.popups.push({
             x: e.x,
             y: e.y - 10,
@@ -1249,6 +1272,18 @@ function update(dt) {
     if (fx.alpha <= 0) waves.effects.splice(i, 1);
   }
 
+  // Update ink & dust particles
+  for (let i = waves.particles.length - 1; i >= 0; i--) {
+    const p = waves.particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.94;
+    p.vy *= 0.94;
+    p.life -= dt;
+    p.alpha = Math.max(0, p.life * 2.2);
+    if (p.life <= 0) waves.particles.splice(i, 1);
+  }
+
   // Update pickups & check ranger collection
   for (let i = ammo.pickups.length - 1; i >= 0; i--) {
     const p = ammo.pickups[i];
@@ -1387,6 +1422,17 @@ function drawArrows() {
     ctx.save();
     ctx.translate(arrow.x, arrow.y);
     ctx.rotate(arrow.angle);
+
+    // Subtle flight trail
+    const trailGrad = ctx.createLinearGradient(-arrow.length * 0.5, 0, -arrow.length * 2.2, 0);
+    trailGrad.addColorStop(0, 'rgba(139, 46, 36, 0.36)');
+    trailGrad.addColorStop(1, 'rgba(139, 46, 36, 0)');
+    ctx.strokeStyle = trailGrad;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-arrow.length * 0.5, 0);
+    ctx.lineTo(-arrow.length * 2.2, 0);
+    ctx.stroke();
 
     // Shaft
     ctx.strokeStyle = '#4a2f1b';
@@ -1628,6 +1674,17 @@ function drawEffects() {
     ctx.beginPath();
     ctx.arc(fx.x, fx.y, fx.r, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.restore();
+  });
+
+  // Ink & dust particles
+  waves.particles.forEach((p) => {
+    ctx.save();
+    ctx.globalAlpha = p.alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   });
 
